@@ -49,7 +49,8 @@ func snapshotFrame(bars ...model.Bar) model.Frame {
 
 // formingFrame 构造实时流的日线形成中帧。
 func formingFrame(bar model.Bar) model.Frame {
-	frame := model.LiveBarsFrame("forming", model.MarketSpot, quoteTestSymbol)
+	frame := model.LiveBarsFrame("bar", model.MarketSpot, quoteTestSymbol)
+	frame.State = "forming"
 	frame.Bar = &bar
 	return frame
 }

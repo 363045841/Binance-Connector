@@ -350,3 +350,69 @@ func TestSSETradeCatchup(t *testing.T) {
 		t.Fatalf("成交丢失、重复或乱序: %v; %v", ids, scanner.Err())
 	}
 }
+
+// TestLiveBarsEmitsV11StatusAndBarFrames 验证 V1.1 实时 K 线流下发 status=live 与 bar 帧，不混入内部 code=CONNECTING。
+func TestLiveBarsEmitsV11StatusAndBarFrames(t *testing.T) {
+	upgrader := websocket.Upgrader{}
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v3/klines" {
+			_, _ = w.Write([]byte(`[[1700000000000,"100","105","99","102","10",1700000059999,"1020",5,"5","510","0"]]`))
+			return
+		}
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		payload := `{"e":"kline","E":1700000010000,"s":"BTCUSDT","k":{"t":1700000000000,"T":1700000059999,"s":"BTCUSDT","i":"1m","f":1,"L":2,"o":"100","c":"103","h":"106","l":"99","v":"12","n":2,"x":false,"q":"1236","V":"6","Q":"618","B":"0"}}`
+		_ = conn.WriteMessage(websocket.TextMessage, []byte(payload))
+		_, _, _ = conn.ReadMessage()
+	}))
+	defer up.Close()
+	s := editMarket(apiSettings(t), model.MarketSpot, func(m *config.MarketSettings) {
+		m.WS = "ws" + strings.TrimPrefix(up.URL, "http")
+		m.REST = up.URL
+	})
+	api := New(binance.New(s), s)
+	defer api.Close()
+	local := httptest.NewServer(api)
+	defer local.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, "GET", local.URL+prefix+"/sources/binance/stream?instruments=binance:spot:BTCUSDT&period=1min", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatal(resp.Status)
+	}
+	var types []string
+	scanner := bufio.NewScanner(resp.Body)
+	for scanner.Scan() {
+		line := scanner.Text()
+		if !strings.HasPrefix(line, "data: ") {
+			continue
+		}
+		var frame map[string]any
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &frame); err != nil {
+			t.Fatal(err)
+		}
+		frameType, _ := frame["type"].(string)
+		types = append(types, frameType)
+		if frameType == "status" {
+			if frame["status"] != "live" || frame["code"] != nil {
+				t.Fatalf("status 帧必须符合 V1.1 契约: %#v", frame)
+			}
+		}
+		if frameType == "bar" {
+			break
+		}
+	}
+	if strings.Join(types, ",") != "hello,snapshot,status,bar" {
+		t.Fatalf("帧序列不符合 V1.1 预期: %v", types)
+	}
+}
