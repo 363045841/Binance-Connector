@@ -26,6 +26,8 @@ $env:BINANCE_LIVE_TEST='1'; go test ./internal/binance -run '^TestLive' -v
 - 盘口是绝对数量增量，`0` 为删除；序号断档必须重新取基线。
 - 成交与盘口是两套订阅（`trades` / `depth`），盘口变化不得计入成交量。
 - 回退与兼容逻辑一律不写；不确定的状态用显式错误码暴露。
+- 权重窗口与 429 冷却必须落盘（`BINANCE_LIMIT_STATE`）：桌面端频繁起停不重置预算，
+  否则每次重启都会重新透支上游额度并被限流。
 - **市场是显式维度**：品种 ID 形如 `binance:<market>:<SYMBOL>`，`market` 只允许
   `spot` 与 `perp`。市场只能由 ID 前缀决定，`providerRef.market` 仅用于校验一致性，
   禁止从其它字段推断市场，也禁止跨市场复用同一个订阅 key。

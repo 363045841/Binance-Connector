@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -43,25 +44,36 @@ type Settings struct {
 	Address                 string
 	Markets                 map[string]MarketSettings
 	CacheDir, APIKey, Proxy string
-	HTTPTimeout             time.Duration
-	ArchiveTimeout          time.Duration
-	WriteTimeout            time.Duration
-	KeepAlive               time.Duration
-	IdleGrace               time.Duration
-	ReconnectMin            time.Duration
-	ReconnectMax            time.Duration
-	BufferSize              int
-	ReplaySize              int
-	MaxStreams              int
-	SnapshotLimit           int
-	CatchupPages            int
-	MaxBookLevels           int
+	// LimitState 是权重窗口与 429 冷却的持久化文件；为空表示不落盘。
+	LimitState     string
+	HTTPTimeout    time.Duration
+	ArchiveTimeout time.Duration
+	WriteTimeout   time.Duration
+	KeepAlive      time.Duration
+	IdleGrace      time.Duration
+	ReconnectMin   time.Duration
+	ReconnectMax   time.Duration
+	BufferSize     int
+	ReplaySize     int
+	MaxStreams     int
+	SnapshotLimit  int
+	CatchupPages   int
+	MaxBookLevels  int
 	// AllowedOrigins 是 loopback 之外额外放行的浏览器来源；loopback 始终允许。
 	AllowedOrigins []string
 }
 
 // ProxyOff 表示显式直连；BINANCE_PROXY 设为该值时忽略默认代理。
 const ProxyOff = "direct"
+
+// defaultLimitStatePath 把限流状态放在用户缓存目录：跨进程重启稳定，不污染安装目录。
+func defaultLimitStatePath() string {
+	dir, err := os.UserCacheDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(dir, "kcq-binance-connector", "rate-limit.json")
+}
 
 // Load 从环境读取配置，缺省仅监听本机；代理默认对齐同仓库本地转发端口。
 func Load() (Settings, error) {
@@ -84,7 +96,8 @@ func Load() (Settings, error) {
 			},
 		},
 		CacheDir: text("BINANCE_CACHE_DIR", "data/archives"), APIKey: os.Getenv("BINANCE_API_KEY"),
-		Proxy: text("BINANCE_PROXY", text("HTTPS_PROXY", text("HTTP_PROXY", "http://127.0.0.1:6666"))),
+		LimitState: text("BINANCE_LIMIT_STATE", defaultLimitStatePath()),
+		Proxy:      text("BINANCE_PROXY", text("HTTPS_PROXY", text("HTTP_PROXY", "http://127.0.0.1:6666"))),
 	}
 	origins, err := parseOrigins("BINANCE_ALLOWED_ORIGINS")
 	if err != nil {
@@ -129,8 +142,8 @@ func Load() (Settings, error) {
 		*item.dst = value
 	}
 	for _, item := range []struct {
-		key     string
-		market  string
+		key      string
+		market   string
 		fallback int
 	}{
 		{"BINANCE_WEIGHT_PER_MINUTE", model.MarketSpot, 1200},
