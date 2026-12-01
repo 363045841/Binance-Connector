@@ -29,7 +29,7 @@ func TestLiveTradeRange(t *testing.T) {
 	if os.Getenv("BINANCE_LIVE_TEST") != "1" {
 		t.Skip("设置 BINANCE_LIVE_TEST=1 执行外网验证")
 	}
-	c := New(liveSettings(t))
+	c := New(liveSettings(t), nil)
 	defer c.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -64,7 +64,7 @@ func TestLivePublicMarket(t *testing.T) {
 	if os.Getenv("BINANCE_LIVE_TEST") != "1" {
 		t.Skip("设置 BINANCE_LIVE_TEST=1 执行外网验证")
 	}
-	c := New(liveSettings(t))
+	c := New(liveSettings(t), nil)
 	defer c.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -111,7 +111,7 @@ func TestLivePerpMarket(t *testing.T) {
 	if os.Getenv("BINANCE_LIVE_TEST") != "1" {
 		t.Skip("设置 BINANCE_LIVE_TEST=1 执行外网验证")
 	}
-	c := New(liveSettings(t))
+	c := New(liveSettings(t), nil)
 	defer c.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -156,7 +156,7 @@ func TestLiveDepthAndBars(t *testing.T) {
 		t.Skip("设置 BINANCE_LIVE_TEST=1 执行外网验证")
 	}
 	s := liveSettings(t)
-	c := New(s)
+	c := New(s, nil)
 	defer c.Close()
 	hub := stream.NewHub(s, c.Run)
 	defer hub.Close()

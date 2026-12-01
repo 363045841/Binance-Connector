@@ -24,7 +24,7 @@ func TestBarsCarryTakerBuyVolume(t *testing.T) {
 	defer up.Close()
 
 	s := withREST(settingsForTest(t), model.MarketSpot, up.URL)
-	c := New(s)
+	c := New(s, nil)
 	defer c.Close()
 
 	bars, err := c.Bars(context.Background(), model.MarketSpot, "LTCBTC", "1min", 1, nil)

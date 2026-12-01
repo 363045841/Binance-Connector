@@ -80,7 +80,7 @@ func TestValidationAndCapabilities(t *testing.T) {
 	s := editMarket(apiSettings(t), model.MarketSpot, func(m *config.MarketSettings) {
 		m.REST = "http://127.0.0.1:1"
 	})
-	api := New(binance.New(s), s)
+	api := New(binance.New(s, nil), s)
 	defer api.Close()
 	for _, tc := range []struct {
 		method, path, body string
@@ -181,7 +181,7 @@ func TestSearchMergesMarkets(t *testing.T) {
 	defer up.Close()
 	s := editMarket(apiSettings(t), model.MarketSpot, func(m *config.MarketSettings) { m.REST = up.URL })
 	s = editMarket(s, model.MarketPerp, func(m *config.MarketSettings) { m.REST = up.URL })
-	api := New(binance.New(s), s)
+	api := New(binance.New(s, nil), s)
 	defer api.Close()
 	// 省略 market 时两个市场都搜，同代码现货在前（与「不带后缀即现货」一致）。
 	if got := strings.Join(instrumentIDs(searchItems(t, api, `{"sourceId":"binance","keyword":"BTCUSDT","limit":10}`)), ","); got != "binance:spot:BTCUSDT,binance:perp:BTCUSDT" {
@@ -225,7 +225,7 @@ func TestSearchTradFiPerpetual(t *testing.T) {
 	defer up.Close()
 	s := editMarket(apiSettings(t), model.MarketSpot, func(m *config.MarketSettings) { m.REST = up.URL })
 	s = editMarket(s, model.MarketPerp, func(m *config.MarketSettings) { m.REST = up.URL })
-	api := New(binance.New(s), s)
+	api := New(binance.New(s, nil), s)
 	defer api.Close()
 
 	// Pre-IPO 永续按 stock 归类并落在永续市场会话上。
@@ -249,7 +249,7 @@ func TestSearchTradFiPerpetual(t *testing.T) {
 func TestCORSAllowlistAndPrivateNetwork(t *testing.T) {
 	s := editMarket(apiSettings(t), model.MarketSpot, func(m *config.MarketSettings) { m.REST = "http://127.0.0.1:1" })
 	s.AllowedOrigins = []string{"https://demo.example"}
-	api := New(binance.New(s), s)
+	api := New(binance.New(s, nil), s)
 	defer api.Close()
 
 	allowed := httptest.NewRecorder()
@@ -310,7 +310,7 @@ func TestSSETradeCatchup(t *testing.T) {
 		m.Historical = up.URL
 		m.REST = up.URL
 	})
-	api := New(binance.New(s), s)
+	api := New(binance.New(s, nil), s)
 	defer api.Close()
 	local := httptest.NewServer(api)
 	defer local.Close()
@@ -366,7 +366,7 @@ func TestBarsOlderDataOnShortPage(t *testing.T) {
 	s := editMarket(apiSettings(t), model.MarketSpot, func(m *config.MarketSettings) {
 		m.REST = up.URL
 	})
-	api := New(binance.New(s), s)
+	api := New(binance.New(s, nil), s)
 	defer api.Close()
 	for _, tc := range []struct {
 		limit int

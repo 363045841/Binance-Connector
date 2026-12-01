@@ -64,6 +64,7 @@ $env:BINANCE_LIVE_TEST='1'; go test ./internal/binance -run '^TestLive' -v
 | `BINANCE_ARCHIVE_TIMEOUT` | `5m` | 归档下载超时 |
 | `BINANCE_WEIGHT_PER_MINUTE` | `1200` | 现货出口请求权重预算 |
 | `BINANCE_PERP_WEIGHT_PER_MINUTE` | `2400` | 永续出口请求权重预算（交易所按市场分 IP 计权重） |
+| `BINANCE_LIMIT_STATE` | 用户缓存目录下的 `kcq-binance-connector/rate-limit.json` | 权重窗口与 429 冷却的持久化文件；重启沿用，设为空串关闭持久化 |
 | `BINANCE_CATCHUP_PAGES` | `20` | 断线回补最大分页 |
 | `BINANCE_MAX_BOOK_LEVELS` | `50000` | 已知盘口档位上限 |
 

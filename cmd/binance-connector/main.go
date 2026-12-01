@@ -23,7 +23,12 @@ func main() {
 		slog.Error("配置无效", "error", err)
 		os.Exit(1)
 	}
-	api := server.New(binance.New(settings), settings)
+	// 限流状态落盘：重启后沿用上次的权重窗口与冷却，避免频繁起停重新透支上游额度。
+	var limits binance.LimitStore
+	if settings.LimitState != "" {
+		limits = binance.NewFileLimitStore(settings.LimitState)
+	}
+	api := server.New(binance.New(settings, limits), settings)
 	httpServer := &http.Server{Addr: settings.Address, Handler: api, ReadTimeout: settings.HTTPTimeout, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 1 << 20}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

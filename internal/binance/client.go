@@ -28,22 +28,74 @@ type Error struct {
 func (e *Error) Error() string { return fmt.Sprintf("%s: %s", e.Code, e.Message) }
 
 // budget 是单个市场的分钟权重窗口；交易所按 IP 分市场计权重，不能合并计算。
+// 窗口与冷却可落盘：进程重启后沿用上次的用量与冷却，不会重新透支上游额度。
 type budget struct {
 	mu           sync.Mutex
+	market       string
+	store        LimitStore
 	window       time.Time
 	used         int
 	blockedUntil time.Time
+	lastSaved    time.Time
+}
+
+// restore 用上次进程留下的窗口与冷却初始化预算；窗口已过期时从零开始。
+func (b *budget) restore() {
+	if b.store == nil {
+		return
+	}
+	state, ok := b.store.Load(b.market)
+	if !ok {
+		return
+	}
+	now := time.Now()
+	if window := time.UnixMilli(state.WindowStart); state.Used > 0 && now.Sub(window) < time.Minute {
+		b.window = window
+		b.used = state.Used
+	}
+	if blocked := time.UnixMilli(state.BlockedUntil); blocked.After(now) {
+		b.blockedUntil = blocked
+	}
+}
+
+// snapshotLocked 生成可落盘快照；落盘频率由 limitSaveInterval 限制，force 用于冷却。
+func (b *budget) snapshotLocked(now time.Time, force bool) (LimitState, bool) {
+	if b.store == nil || (!force && now.Sub(b.lastSaved) < limitSaveInterval) {
+		return LimitState{}, false
+	}
+	b.lastSaved = now
+	return LimitState{
+		Market:       b.market,
+		WindowStart:  unixMillis(b.window),
+		Used:         b.used,
+		BlockedUntil: unixMillis(b.blockedUntil),
+	}, true
+}
+
+// unixMillis 把时间转成毫秒；零值写成 0，避免把 time.Time{} 的纪元写进状态文件。
+func unixMillis(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return t.UnixMilli()
+}
+
+// persist 落盘一次快照；调用方不得持有 b.mu。
+func (b *budget) persist(state LimitState, ok bool) {
+	if ok {
+		b.store.Save(state)
+	}
 }
 
 // Client 共用 HTTP Transport，按市场各自维护权重预算与目录缓存。
 // 目录、历史文件与文档缓存都有独立生命周期，互不干扰。
 type Client struct {
-	Settings config.Settings
-	HTTP     *http.Client
-	budgets  map[string]*budget
-	cacheMu  sync.Mutex
-	cache    map[string]*directory
-	archiveMu sync.Mutex
+	Settings    config.Settings
+	HTTP        *http.Client
+	budgets     map[string]*budget
+	cacheMu     sync.Mutex
+	cache       map[string]*directory
+	archiveMu   sync.Mutex
 	archiveJobs map[string]chan struct{}
 }
 
@@ -55,13 +107,15 @@ type directory struct {
 }
 
 // New 创建支持配置代理的客户端；默认代理由 Settings.Proxy 决定。
-func New(s config.Settings) *Client {
+func New(s config.Settings, store LimitStore) *Client {
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.MaxIdleConnsPerHost = 16
 	t.Proxy = ProxyFunc(s)
 	c := &Client{Settings: s, HTTP: &http.Client{Transport: t, Timeout: s.HTTPTimeout}, budgets: make(map[string]*budget), cache: make(map[string]*directory), archiveJobs: make(map[string]chan struct{})}
 	for _, market := range model.Markets() {
-		c.budgets[market] = &budget{}
+		limit := &budget{market: market, store: store}
+		limit.restore()
+		c.budgets[market] = limit
 		c.cache[market] = &directory{}
 	}
 	return c
@@ -125,7 +179,9 @@ func (b *budget) wait(ctx context.Context, weight, perMinute int) error {
 		}
 		if !until.After(now) {
 			b.used += weight
+			state, ok := b.snapshotLocked(now, false)
 			b.mu.Unlock()
+			b.persist(state, ok)
 			return nil
 		}
 		b.mu.Unlock()
@@ -185,7 +241,9 @@ func (c *Client) request(ctx context.Context, market string, endpoint config.End
 	if n, err := strconv.Atoi(resp.Header.Get("X-MBX-USED-WEIGHT-1M")); err == nil && n > limit.used {
 		limit.used = n
 	}
+	usage, usageOK := limit.snapshotLocked(time.Now(), false)
 	limit.mu.Unlock()
+	limit.persist(usage, usageOK)
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		return resp, nil
 	}
@@ -218,7 +276,10 @@ func (c *Client) request(ctx context.Context, market string, endpoint config.End
 		if until.After(limit.blockedUntil) {
 			limit.blockedUntil = until
 		}
+		// 冷却立刻落盘：重启后仍要遵守，否则会在冷却期内继续撞上游。
+		blocked, blockedOK := limit.snapshotLocked(time.Now(), true)
 		limit.mu.Unlock()
+		limit.persist(blocked, blockedOK)
 	}
 	return nil, &Error{Status: resp.StatusCode, Code: code, Message: strings.TrimSpace(string(body)), RetryAfter: delay}
 }
