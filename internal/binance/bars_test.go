@@ -17,7 +17,7 @@ func TestCompleteKlinePayload(t *testing.T) {
 	ready := make(chan *stream.Topic, 1)
 	hub := stream.NewHub(s, func(ctx context.Context, key stream.Key, topic *stream.Topic) { ready <- topic; <-ctx.Done() })
 	defer hub.Close()
-	key := stream.Key{Kind: "bars", Symbol: "BNBBTC", Period: "1min"}
+	key := stream.Key{Kind: "bars", Symbol: "BNBBTC", Period: "1"}
 	sub, err := hub.Subscribe(key, "")
 	if err != nil {
 		t.Fatal(err)

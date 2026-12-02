@@ -11,8 +11,8 @@ import (
 const SourceID = "binance"
 
 // Periods 映射图表标准周期到 Binance 原生 UTC 周期。
-var Periods = map[string]string{"1min": "1m", "5min": "5m", "15min": "15m", "30min": "30m", "60min": "1h", "4h": "4h", "daily": "1d", "weekly": "1w", "monthly": "1M"}
-var PeriodNames = []string{"1min", "5min", "15min", "30min", "60min", "4h", "daily", "weekly", "monthly"}
+var Periods = map[string]string{"1": "1m", "5": "5m", "15": "15m", "30": "30m", "60": "1h", "240": "240", "D": "1d", "W": "1w", "M": "1M"}
+var PeriodNames = []string{"1", "5", "15", "30", "60", "240", "D", "W", "M"}
 
 // Bar 为图表 V1 数值 K 线，volume 使用基础资产数量。
 type Bar struct {

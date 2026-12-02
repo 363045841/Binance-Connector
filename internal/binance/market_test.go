@@ -181,7 +181,7 @@ func TestRESTCursorAndBars(t *testing.T) {
 		t.Fatalf("历史映射失败: %v %v", trades, err)
 	}
 	before := int64(1499040000001)
-	bars, err := c.Bars(context.Background(), model.MarketSpot, "LTCBTC", "1min", 1, &before)
+	bars, err := c.Bars(context.Background(), model.MarketSpot, "LTCBTC", "1", 1, &before)
 	if err != nil || len(bars) != 1 || bars[0].Volume != 148976.11427815 || bars[0].Turnover != 2434.19055334 {
 		t.Fatalf("成交量/额混淆: %v %v", bars, err)
 	}
@@ -237,7 +237,7 @@ func TestPerpEndpoints(t *testing.T) {
 		t.Fatalf("永续聚合成交失败: %v %v", agg, err)
 	}
 	before := int64(1794003600001)
-	bars, err := c.Bars(ctx, model.MarketPerp, "BTCUSDT", "60min", 1, &before)
+	bars, err := c.Bars(ctx, model.MarketPerp, "BTCUSDT", "60", 1, &before)
 	if err != nil || len(bars) != 1 || bars[0].Close != 76000 {
 		t.Fatalf("永续 K 线失败: %v %v", bars, err)
 	}
