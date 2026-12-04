@@ -129,7 +129,8 @@ func Capabilities() map[string]any {
 		"instrumentTypes": InstrumentTypes(),
 		"bars":            map[string]any{"periods": PeriodNames, "adjustments": []string{"none"}, "barAggregations": []string{"original"}},
 		"liveBars":        true, "depth": true,
-		"trades": map[string]any{"recent": true, "historyById": true, "archive": true, "live": true, "raw": true, "aggregated": true, "aggressorSide": "exchange", "volumeUnit": "baseAsset"},
+		"trades":    map[string]any{"recent": true, "historyById": true, "archive": true, "live": true, "raw": true, "aggregated": true, "aggressorSide": "exchange", "volumeUnit": "baseAsset"},
+		"footprint": map[string]any{"history": true, "live": true},
 	}
 }
 

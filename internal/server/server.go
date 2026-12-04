@@ -47,6 +47,7 @@ func New(c *binance.Client, s config.Settings) *Server {
 	mux.HandleFunc("POST "+prefix+"/bars", server.bars)
 	mux.HandleFunc("POST "+prefix+"/trades", server.trades)
 	mux.HandleFunc("POST "+prefix+"/trades/range", server.tradeRange)
+	mux.HandleFunc("POST "+prefix+"/footprint/range", server.footprintRange)
 	mux.HandleFunc("GET "+prefix+"/sources/binance/depth", server.depth)
 	mux.HandleFunc("GET "+prefix+"/sources/binance/stream", server.liveBars)
 	mux.HandleFunc("GET "+prefix+"/sources/binance/quotes", server.liveQuotes)
@@ -461,6 +462,31 @@ func (s *Server) tradeRange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	success(w, map[string]any{"items": items, "market": market, "range": map[string]int64{"from": body.From, "to": body.To}, "complete": true})
+}
+
+// footprintRange 返回按 bar 区间聚合的足迹数据；区间由图表按自己的 bar 边界给出，
+// Connector 只负责把成交按价格档位累计，前端不再接收逐笔成交。
+func (s *Server) footprintRange(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		SourceID   string                 `json:"sourceId"`
+		Instrument instrumentInput        `json:"instrument"`
+		RowSize    string                 `json:"rowSize"`
+		Ranges     []model.FootprintRange `json:"ranges"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	market, symbol, err := resolveInstrument(body.SourceID, body.Instrument)
+	if err != nil {
+		failure(w, "INVALID_REQUEST", err.Error(), 400, 0)
+		return
+	}
+	series, err := s.Client.Footprint(r.Context(), market, symbol, body.Ranges, body.RowSize)
+	if err != nil {
+		upstream(w, err)
+		return
+	}
+	success(w, series)
 }
 
 // querySymbol 校验单品种端点的 symbol 参数，市场由调用方用 queryMarket 取得。
