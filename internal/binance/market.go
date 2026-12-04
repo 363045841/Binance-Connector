@@ -133,6 +133,9 @@ func (c *Client) AggTrades(ctx context.Context, market, symbol string, query url
 		Last  int64  `json:"l"`
 		Time  int64  `json:"T"`
 		Maker *bool  `json:"m"`
+		// Binance 同时返回 m（buyer maker）与 M（best price match）；Go 的 JSON
+		// 解码大小写不敏感，缺少这个精确匹配字段时 M 会覆盖 m，导致全部成交被判定为卖。
+		Ignore bool `json:"M"`
 	}
 	if err := c.get(ctx, market, config.EndpointREST, spec.aggTrades, query, spec.aggTradesCost, false, &raw); err != nil {
 		return nil, err

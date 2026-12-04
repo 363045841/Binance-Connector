@@ -453,3 +453,21 @@ func TestCatchupRejectsMissingIDs(t *testing.T) {
 		t.Fatal("历史页缺 ID 必须报告 gap")
 	}
 }
+
+// TestAggTradesUsesLowercaseMakerFlag 验证 m 与 M 同时出现时只读 m，避免全部成交被判为卖。
+func TestAggTradesUsesLowercaseMakerFlag(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`[{"a":1,"p":"100.00","q":"1","f":1,"l":1,"T":1000,"m":false,"M":true},{"a":2,"p":"101.00","q":"1","f":2,"l":2,"T":2000,"m":true,"M":true}]`))
+	}))
+	defer up.Close()
+	settings := withREST(settingsForTest(t), model.MarketSpot, up.URL)
+	client := New(settings)
+	defer client.Close()
+	trades, err := client.AggTrades(context.Background(), model.MarketSpot, "BTCUSDT", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(trades) != 2 || trades[0].Side != "buy" || trades[1].Side != "sell" {
+		t.Fatalf("side mapping: %+v", trades)
+	}
+}
