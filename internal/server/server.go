@@ -25,7 +25,7 @@ import (
 	"binanceconnector/internal/stream"
 )
 
-const prefix = "/api/v1/market-data"
+const prefix = "/api/v2/market-data"
 
 // Server 持有依赖与路由；关闭流资源与 HTTP 监听分别由 main 编排。
 type Server struct {
@@ -240,7 +240,7 @@ func (s *Server) probe(w http.ResponseWriter, r *http.Request) {
 	if market == model.MarketPerp {
 		capabilities = model.PerpCapabilities()
 	}
-	success(w, map[string]any{"status": status, "checkedAt": time.Now().UnixMilli(), "latencyMs": time.Since(started).Milliseconds(), "message": message, "market": market, "capabilities": capabilities})
+	success(w, map[string]any{"protocolVersion": "2", "status": status, "checkedAt": time.Now().UnixMilli(), "latencyMs": time.Since(started).Milliseconds(), "message": message, "market": market, "marketModels": []any{model.MarketModel(market)}, "capabilities": capabilities})
 }
 
 // search 搜索品种目录；market 为空时合并全部市场，显式声明时只搜该市场。
@@ -308,13 +308,13 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 // bars 获取 exclusive 游标之前的 UTC 原生历史 K 线。
 func (s *Server) bars(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		SourceID       string          `json:"sourceId"`
-		Instrument     instrumentInput `json:"instrument"`
-		Period         string          `json:"period"`
-		Adjustment     string          `json:"adjustment"`
-		BarAggregation string          `json:"barAggregation"`
-		Limit          int             `json:"limit"`
-		Before         *int64          `json:"beforeTimestamp,omitempty"`
+		SourceID    string          `json:"sourceId"`
+		Instrument  instrumentInput `json:"instrument"`
+		Period      string          `json:"period"`
+		Adjustment  string          `json:"adjustment"`
+		Aggregation string          `json:"aggregation"`
+		Limit       int             `json:"limit"`
+		Before      *int64          `json:"beforeTimestamp,omitempty"`
 	}
 	if !decode(w, r, &body) {
 		return
@@ -332,7 +332,7 @@ func (s *Server) bars(w http.ResponseWriter, r *http.Request) {
 		failure(w, "INVALID_REQUEST", "limit 必须为 1–1000，beforeTimestamp 必须为正毫秒", 400, 0)
 		return
 	}
-	if (body.Adjustment != "" && body.Adjustment != "none") || (body.BarAggregation != "" && body.BarAggregation != "original") {
+	if (body.Adjustment != "" && body.Adjustment != "none") || (body.Aggregation != "" && body.Aggregation != "original") {
 		failure(w, "UNSUPPORTED_CAPABILITY", "仅支持 none / original", 400, 0)
 		return
 	}
@@ -345,7 +345,7 @@ func (s *Server) bars(w http.ResponseWriter, r *http.Request) {
 	if len(items) == 0 {
 		older = "exhausted"
 	}
-	success(w, map[string]any{"instrumentId": body.Instrument.ID, "market": market, "period": body.Period, "adjustment": "none", "barAggregation": "original", "timezone": "UTC", "volumeUnit": "baseAsset", "items": items, "olderData": older})
+	success(w, map[string]any{"instrumentId": body.Instrument.ID, "market": market, "period": body.Period, "adjustment": "none", "aggregation": "original", "timezone": "UTC", "volumeUnit": "baseAsset", "items": items, "olderData": older})
 }
 
 // trades 获取有界成交批次，raw 的游标是 tradeId，aggregated 的游标是 aggTradeId。
@@ -575,7 +575,7 @@ func (s *Server) liveBars(w http.ResponseWriter, r *http.Request) {
 		failure(w, "UNSUPPORTED_CAPABILITY", "不支持该周期", 400, 0)
 		return
 	}
-	if a := r.URL.Query().Get("barAggregation"); a != "" && a != "original" {
+	if a := r.URL.Query().Get("aggregation"); a != "" && a != "original" {
 		failure(w, "UNSUPPORTED_CAPABILITY", "仅支持 original", 400, 0)
 		return
 	}

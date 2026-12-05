@@ -129,8 +129,8 @@ func Load() (Settings, error) {
 		*item.dst = value
 	}
 	for _, item := range []struct {
-		key     string
-		market  string
+		key      string
+		market   string
 		fallback int
 	}{
 		{"BINANCE_WEIGHT_PER_MINUTE", model.MarketSpot, 1200},

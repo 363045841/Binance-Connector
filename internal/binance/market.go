@@ -307,11 +307,11 @@ func (c *Client) Instruments(ctx context.Context, market string) ([]model.Instru
 		if s.Status != "TRADING" {
 			continue
 		}
-		sessionID, instrumentType := model.SessionSpot, model.InstrumentTypeCrypto
+		marketModelID, instrumentType := model.MarketModelSpot, model.InstrumentTypeCrypto
 		if market == model.MarketPerp {
 			// 永续目录按合约类别分类；未登记的组合（季度合约、未知标的类型）不进目录。
 			var ok bool
-			sessionID, instrumentType, ok = model.InstrumentClass(s.ContractType, s.UnderlyingType)
+			marketModelID, instrumentType, ok = model.InstrumentClass(s.ContractType, s.UnderlyingType)
 			if !ok {
 				continue
 			}
@@ -344,7 +344,7 @@ func (c *Client) Instruments(ctx context.Context, market string) ([]model.Instru
 		}
 		result = append(result, model.Instrument{
 			ID: id, SourceID: model.SourceID, Symbol: s.Symbol, Name: instrumentName(s),
-			InstrumentType: instrumentType, Exchange: "BINANCE", SessionID: sessionID, Currency: s.QuoteAsset,
+			InstrumentType: instrumentType, Exchange: "BINANCE", MarketModelID: marketModelID, Currency: s.QuoteAsset,
 			TickSize: tick, LotSize: lot,
 			ProviderRef:  map[string]string{"symbol": s.Symbol, "market": market},
 			Capabilities: capabilities,

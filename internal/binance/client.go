@@ -38,12 +38,12 @@ type budget struct {
 // Client 共用 HTTP Transport，按市场各自维护权重预算与目录缓存。
 // 目录、历史文件与文档缓存都有独立生命周期，互不干扰。
 type Client struct {
-	Settings config.Settings
-	HTTP     *http.Client
-	budgets  map[string]*budget
-	cacheMu  sync.Mutex
-	cache    map[string]*directory
-	archiveMu sync.Mutex
+	Settings    config.Settings
+	HTTP        *http.Client
+	budgets     map[string]*budget
+	cacheMu     sync.Mutex
+	cache       map[string]*directory
+	archiveMu   sync.Mutex
 	archiveJobs map[string]chan struct{}
 }
 
