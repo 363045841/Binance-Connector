@@ -56,7 +56,7 @@ func archiveLayoutFor(market string) (archiveLayout, error) {
 }
 
 // Archive 获取已校验缓存；同日并发下载合并，等待者可以取消。
-// 缓存文件名带市场前缀，同一天两个市场的归档互不覆盖。
+// 远端文件名不带市场前缀，市场前缀只加在本地缓存名上，避免两个市场同一天互相覆盖。
 func (c *Client) Archive(ctx context.Context, market, symbol, date string) (string, error) {
 	day, err := time.Parse("2006-01-02", date)
 	if err != nil || !day.Before(time.Now().UTC().Truncate(24*time.Hour)) {
@@ -68,11 +68,13 @@ func (c *Client) Archive(ctx context.Context, market, symbol, date string) (stri
 	if _, err := model.Symbol(symbol); err != nil {
 		return "", err
 	}
-	name := market + "-" + symbol + "-aggTrades-" + date + ".zip"
-	filename := filepath.Join(c.Settings.CacheDir, name)
+	// data.binance.vision 的现货/永续日归档都不带市场前缀；缓存名才需要前缀区分市场。
+	remoteName := symbol + "-aggTrades-" + date + ".zip"
+	cacheName := market + "-" + remoteName
+	filename := filepath.Join(c.Settings.CacheDir, cacheName)
 	for {
 		c.archiveMu.Lock()
-		if done, ok := c.archiveJobs[name]; ok {
+		if done, ok := c.archiveJobs[cacheName]; ok {
 			c.archiveMu.Unlock()
 			select {
 			case <-ctx.Done():
@@ -86,11 +88,11 @@ func (c *Client) Archive(ctx context.Context, market, symbol, date string) (stri
 			return filename, nil
 		}
 		done := make(chan struct{})
-		c.archiveJobs[name] = done
+		c.archiveJobs[cacheName] = done
 		c.archiveMu.Unlock()
-		err := c.downloadArchive(ctx, market, symbol, date, name, filename)
+		err := c.downloadArchive(ctx, market, symbol, remoteName, filename)
 		c.archiveMu.Lock()
-		delete(c.archiveJobs, name)
+		delete(c.archiveJobs, cacheName)
 		close(done)
 		c.archiveMu.Unlock()
 		return filename, err
@@ -121,12 +123,13 @@ func (c *Client) archiveRequest(ctx context.Context, market, path string) (*http
 }
 
 // downloadArchive 使用校验和与临时文件原子发布；不接受未完整下载的缓存。
-func (c *Client) downloadArchive(ctx context.Context, market, symbol, date, name, filename string) error {
+// remoteName 是上游文件名（不含市场前缀），filename 是本地缓存路径。
+func (c *Client) downloadArchive(ctx context.Context, market, symbol, remoteName, filename string) error {
 	layout, err := archiveLayoutFor(market)
 	if err != nil {
 		return err
 	}
-	base := layout.path + symbol + "/" + name
+	base := layout.path + symbol + "/" + remoteName
 	check, err := c.archiveRequest(ctx, market, base+".CHECKSUM")
 	if err != nil {
 		return err
