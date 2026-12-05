@@ -48,10 +48,16 @@ func archiveBytes(t *testing.T, name, content string) []byte {
 func TestArchiveChecksumStreamingAndReuse(t *testing.T) {
 	data := archiveBytes(t, "BNBBTC-aggTrades-2025-01-01.csv", spotRow)
 	hash := sha256.Sum256(data)
+	// 上游文件名不带市场前缀，本地缓存才带；两者混用会 404。
+	const remotePath = "/data/spot/daily/aggTrades/BNBBTC/BNBBTC-aggTrades-2025-01-01.zip"
 	var downloads atomic.Int32
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, ".CHECKSUM") {
+		if r.URL.Path == remotePath+".CHECKSUM" {
 			_, _ = fmt.Fprintf(w, "%x BNBBTC-aggTrades-2025-01-01.zip", hash)
+			return
+		}
+		if r.URL.Path != remotePath {
+			http.NotFound(w, r)
 			return
 		}
 		downloads.Add(1)
@@ -86,6 +92,9 @@ func TestArchiveChecksumStreamingAndReuse(t *testing.T) {
 		t.Fatalf("并发重复下载: %d", downloads.Load())
 	}
 	for path := range paths {
+		if !strings.Contains(path, model.MarketSpot+"-BNBBTC-aggTrades-") {
+			t.Fatalf("缓存文件名必须带市场前缀: %s", path)
+		}
 		count := 0
 		err := ReadArchive(context.Background(), path, model.MarketSpot, "2025-01-01", func(trade model.Trade) error {
 			count++
@@ -105,12 +114,14 @@ func TestArchivePerpLayout(t *testing.T) {
 	data := archiveBytes(t, "BTCUSDT-aggTrades-2026-11-05.csv", perpHeader+perpRow)
 	hash := sha256.Sum256(data)
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, ".CHECKSUM") {
+		const remotePath = "/data/futures/um/daily/aggTrades/BTCUSDT/BTCUSDT-aggTrades-2026-11-05.zip"
+		if r.URL.Path == remotePath+".CHECKSUM" {
 			_, _ = fmt.Fprintf(w, "%x BTCUSDT-aggTrades-2026-11-05.zip", hash)
 			return
 		}
-		if !strings.Contains(r.URL.Path, "/data/futures/um/daily/aggTrades/BTCUSDT/") {
-			t.Errorf("永续归档路径错误: %s", r.URL.Path)
+		if r.URL.Path != remotePath {
+			http.NotFound(w, r)
+			return
 		}
 		_, _ = w.Write(data)
 	}))

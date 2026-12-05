@@ -230,7 +230,7 @@ func TestSearchTradFiPerpetual(t *testing.T) {
 
 	// Pre-IPO 永续按 stock 归类并落在永续市场会话上。
 	items := searchItems(t, api, `{"sourceId":"binance","keyword":"ANTUSDT","limit":10}`)
-	if len(items) != 1 || items[0].ID != "binance:perp:ANTUSDT" || items[0].InstrumentType != model.InstrumentTypeStock || items[0].SessionID != model.SessionPerp {
+	if len(items) != 1 || items[0].ID != "binance:perp:ANTUSDT" || items[0].InstrumentType != model.InstrumentTypeStock || items[0].MarketModelID != model.MarketModelPerp {
 		t.Fatalf("Pre-IPO 永续目录错误: %+v", items)
 	}
 	// 请求 stock 时返回该类品种；请求 crypto 时不混入 TradFi；请求本源没有的类别返回空。

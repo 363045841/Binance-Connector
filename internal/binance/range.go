@@ -1,4 +1,5 @@
-// 本文件按左闭右开时间范围返回聚合成交；当日按 aggTrades 游标分页，往日读取 aggTrades 归档。
+// 本文件按时间范围扫描聚合成交：历史日读归档，当日按 aggTrades 游标顺扫。
+// 逐笔范围查询与足迹聚合共用同一份扫描逻辑，避免两套分页/边界判断漂移。
 package binance
 
 import (
@@ -13,29 +14,28 @@ import (
 const maxRangeTrades = 250000
 const maxRangePages = 250
 
-// TradeRange 读取结束日期的 aggTrades 归档及当日聚合成交分页，不把部分覆盖当成完整范围。
-func (c *Client) TradeRange(ctx context.Context, market, symbol string, from, to int64) ([]model.Trade, error) {
-	result := make([]model.Trade, 0)
-	appendTrade := func(t model.Trade) error {
-		if t.Timestamp < from || t.Timestamp >= to {
-			return nil
-		}
-		if len(result) >= maxRangeTrades {
-			return &Error{Status: 422, Code: "RESOURCE_EXHAUSTED", Message: fmt.Sprintf("成交范围超过 %d 笔，请缩小图表范围", maxRangeTrades)}
-		}
-		result = append(result, t)
-		return nil
-	}
+// forEachTrade 顺序扫描 [from, to) 内的聚合成交；回调返回错误时立即停止。
+func (c *Client) forEachTrade(
+	ctx context.Context,
+	market, symbol string,
+	from, to int64,
+	fn func(model.Trade) error,
+) error {
 	today := time.Now().UTC().Truncate(24 * time.Hour)
 	for day := time.UnixMilli(from).UTC().Truncate(24 * time.Hour); day.UnixMilli() < to; day = day.Add(24 * time.Hour) {
 		if day.Before(today) {
 			date := day.Format("2006-01-02")
 			path, err := c.Archive(ctx, market, symbol, date)
 			if err != nil {
-				return nil, err
+				return err
 			}
-			if err := ReadArchive(ctx, path, market, date, appendTrade); err != nil {
-				return nil, err
+			if err := ReadArchive(ctx, path, market, date, func(t model.Trade) error {
+				if t.Timestamp < from || t.Timestamp >= to {
+					return nil
+				}
+				return fn(t)
+			}); err != nil {
+				return err
 			}
 			continue
 		}
@@ -43,7 +43,7 @@ func (c *Client) TradeRange(ctx context.Context, market, symbol string, from, to
 		if start < day.UnixMilli() {
 			start = day.UnixMilli()
 		}
-		// aggTrades 返回的首个聚合成交 ID 提供时间到游标的确定定位。
+		// aggTrades 返回的首个聚合成交 ID 提供时间到游标的精确落点。
 		var seed []model.Trade
 		for window := start; window < to && len(seed) == 0; {
 			end := window + time.Hour.Milliseconds()
@@ -53,7 +53,7 @@ func (c *Client) TradeRange(ctx context.Context, market, symbol string, from, to
 			var err error
 			seed, err = c.AggTrades(ctx, market, symbol, url.Values{"startTime": {strconv.FormatInt(window, 10)}, "endTime": {strconv.FormatInt(end-1, 10)}, "limit": {"1"}})
 			if err != nil {
-				return nil, err
+				return err
 			}
 			window = end
 		}
@@ -62,32 +62,35 @@ func (c *Client) TradeRange(ctx context.Context, market, symbol string, from, to
 		}
 		next, err := strconv.ParseInt(seed[0].TradeID, 10, 64)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		done := false
 		for page := 0; page < maxRangePages; page++ {
 			trades, err := c.AggTrades(ctx, market, symbol, url.Values{"fromId": {strconv.FormatInt(next, 10)}, "limit": {"1000"}})
 			if err != nil {
-				return nil, err
+				return err
 			}
 			if len(trades) == 0 {
-				return nil, fmt.Errorf("聚合成交分页未覆盖范围尾部")
+				return fmt.Errorf("聚合成交分页未能覆盖范围尾部")
 			}
 			for _, t := range trades {
 				id, err := strconv.ParseInt(t.TradeID, 10, 64)
 				if err != nil {
-					return nil, err
+					return err
 				}
 				if id != next {
-					return nil, fmt.Errorf("聚合成交断序: expected %d got %d", next, id)
+					return fmt.Errorf("聚合成交不连续: expected %d got %d", next, id)
 				}
 				next++
 				if t.Timestamp >= to {
 					done = true
 					break
 				}
-				if err := appendTrade(t); err != nil {
-					return nil, err
+				if t.Timestamp < from {
+					continue
+				}
+				if err := fn(t); err != nil {
+					return err
 				}
 			}
 			if done || len(trades) < 1000 {
@@ -96,8 +99,24 @@ func (c *Client) TradeRange(ctx context.Context, market, symbol string, from, to
 			}
 		}
 		if !done {
-			return nil, &Error{Status: 422, Code: "RESOURCE_EXHAUSTED", Message: "成交时间范围超过分页预算，请缩小图表范围"}
+			return &Error{Status: 422, Code: "RESOURCE_EXHAUSTED", Message: "成交时间范围超过分页预算，请缩小图表范围"}
 		}
+	}
+	return nil
+}
+
+// TradeRange 读取时间范围内的聚合成交；超过单次预算时明确拒绝，不静默截断。
+func (c *Client) TradeRange(ctx context.Context, market, symbol string, from, to int64) ([]model.Trade, error) {
+	result := make([]model.Trade, 0)
+	err := c.forEachTrade(ctx, market, symbol, from, to, func(t model.Trade) error {
+		if len(result) >= maxRangeTrades {
+			return &Error{Status: 422, Code: "RESOURCE_EXHAUSTED", Message: fmt.Sprintf("成交范围超过 %d 笔，请缩小图表范围", maxRangeTrades)}
+		}
+		result = append(result, t)
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return result, nil
 }

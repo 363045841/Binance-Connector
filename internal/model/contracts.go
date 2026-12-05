@@ -16,10 +16,10 @@ const (
 	InstrumentTypeForex  = "forex"
 )
 
-// 会话标识；前端按 sessionId 取时区与交易时段。
+// 会话标识；前端按 marketModelId 取时区与交易时段。
 const (
-	SessionSpot = "BINANCE_SPOT"
-	SessionPerp = "BINANCE_PERP"
+	MarketModelSpot = "BINANCE_SPOT"
+	MarketModelPerp = "BINANCE_PERP"
 )
 
 // tradfiInstrumentTypes 把 TradFi 永续的 underlyingType 映射到品种类别。
@@ -37,13 +37,13 @@ var tradfiInstrumentTypes = map[string]string{
 // InstrumentClass 返回合约在目录中的会话与品种类别。
 // TradFi 永续与加密永续共用 BINANCE_PERP：实测两者都是 24×7 连续成交（含周末，
 // 美股与商品品类在各时区的成交量和笔数都不为 0），没有需要单独建模的交易时段。
-func InstrumentClass(contractType, underlyingType string) (sessionID, instrumentType string, ok bool) {
+func InstrumentClass(contractType, underlyingType string) (marketModelID, instrumentType string, ok bool) {
 	switch contractType {
 	case ContractPerpetual:
-		return SessionPerp, InstrumentTypeCrypto, true
+		return MarketModelPerp, InstrumentTypeCrypto, true
 	case ContractTradFiPerpetual:
 		if value, found := tradfiInstrumentTypes[underlyingType]; found {
-			return SessionPerp, value, true
+			return MarketModelPerp, value, true
 		}
 	}
 	return "", "", false

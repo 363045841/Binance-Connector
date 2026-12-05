@@ -165,7 +165,7 @@ func TestLiveDepthAndBars(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer depth.Close()
-	bars, err := hub.Subscribe(stream.Key{Market: model.MarketSpot, Kind: "bars", Symbol: "BTCUSDT", Period: "1min"}, "")
+	bars, err := hub.Subscribe(stream.Key{Market: model.MarketSpot, Kind: "bars", Symbol: "BTCUSDT", Period: "1"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}

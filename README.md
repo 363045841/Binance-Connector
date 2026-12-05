@@ -80,6 +80,7 @@ $env:BINANCE_LIVE_TEST='1'; go test ./internal/binance -run '^TestLive' -v
 | POST | `/api/v1/market-data/bars` | 历史 K 线（UTC、exclusive 游标） |
 | POST | `/api/v1/market-data/trades` | 成交分页（`raw` / `aggregated`） |
 | POST | `/api/v1/market-data/trades/range` | 聚合成交时间范围（左闭右开，完整覆盖） |
+| POST | `/api/v1/market-data/footprint/range` | 按 bar 与价格档位聚合的足迹（前端不搬逐笔成交） |
 | GET | `/api/v1/market-data/sources/binance/depth` | 盘口 REST 基线（`?market=&symbol=`） |
 | GET | `/api/v1/market-data/sources/binance/stream` | 实时 K 线 SSE（`?instruments=`） |
 | GET | `/api/v1/market-data/sources/binance/quotes` | 报价 SSE（`?instruments=`） |
@@ -139,11 +140,13 @@ internal/server/         — HTTP/SSE/NDJSON 路由与 envelope
 
 实现范围见 KlineChartQuant Issue #296。
 
-## Footprint 接入
 
-在同级 kmap 仓库运行 `pnpm dev -c binance`，选择 Binance Spot 的 BTCUSDT，切到 1min，
-从指标面板添加 Footprint。价格行过密时增大“每行价格跳数”，放大柱宽后显示 Bid × Ask 数字。
+## Footprint 数据
 
-`/trades/range` 请求携带 `sourceId`、标准 `instrument` 引用、`from` 与 `to`（UTC 毫秒）。
-已结束日期读取校验的 aggTrades 归档；当日以 aggTrades.startTime 定位聚合成交游标，再连续分页。
-聚合成交把同价同方向的成交合并，按价位买/卖量与原始逐笔等价。范围超过七天、250000 笔或 250 页时明确报错。
+前端选择足迹图后调用 `POST /api/v1/market-data/footprint/range`，请求携带图表按 bar 边界
+切好的 `ranges` 与价格档位宽度 `rowSize`。Connector 扫描一次成交，按「bar × 价格档位 ×
+主动方向」累计成交量与成交额，返回每个档位的 `bid/ask` 与 `bidTurnover/askTurnover`；
+前端不再接收逐笔成交。
+
+当前 bar 由图表以固定间隔对同一端点发起部分区间刷新；收盘 bar 才由历史请求补齐。单次
+最多 512 根 bar、跨度 7 天、扫描 50 万笔，超限返回 422。

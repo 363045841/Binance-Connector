@@ -181,7 +181,7 @@ func TestRESTCursorAndBars(t *testing.T) {
 		t.Fatalf("历史映射失败: %v %v", trades, err)
 	}
 	before := int64(1499040000001)
-	bars, err := c.Bars(context.Background(), model.MarketSpot, "LTCBTC", "1min", 1, &before)
+	bars, err := c.Bars(context.Background(), model.MarketSpot, "LTCBTC", "1", 1, &before)
 	if err != nil || len(bars) != 1 || bars[0].Volume != 148976.11427815 || bars[0].Turnover != 2434.19055334 {
 		t.Fatalf("成交量/额混淆: %v %v", bars, err)
 	}
@@ -237,7 +237,7 @@ func TestPerpEndpoints(t *testing.T) {
 		t.Fatalf("永续聚合成交失败: %v %v", agg, err)
 	}
 	before := int64(1794003600001)
-	bars, err := c.Bars(ctx, model.MarketPerp, "BTCUSDT", "60min", 1, &before)
+	bars, err := c.Bars(ctx, model.MarketPerp, "BTCUSDT", "60", 1, &before)
 	if err != nil || len(bars) != 1 || bars[0].Close != 76000 {
 		t.Fatalf("永续 K 线失败: %v %v", bars, err)
 	}
@@ -312,7 +312,7 @@ func TestInstrumentsClassifiesContracts(t *testing.T) {
 	ctx := context.Background()
 
 	spot, err := c.Instruments(ctx, model.MarketSpot)
-	if err != nil || len(spot) != 1 || spot[0].SessionID != model.SessionSpot || spot[0].InstrumentType != model.InstrumentTypeCrypto {
+	if err != nil || len(spot) != 1 || spot[0].MarketModelID != model.MarketModelSpot || spot[0].InstrumentType != model.InstrumentTypeCrypto {
 		t.Fatalf("现货目录应只含 crypto: %+v %v", spot, err)
 	}
 	perp, err := c.Instruments(ctx, model.MarketPerp)
@@ -324,19 +324,19 @@ func TestInstrumentsClassifiesContracts(t *testing.T) {
 		bySymbol[item.Symbol] = item
 	}
 	for _, tc := range []struct {
-		symbol, sessionID, instrumentType, name string
+		symbol, marketModelID, instrumentType, name string
 	}{
-		{"BTCUSDT", model.SessionPerp, model.InstrumentTypeCrypto, "BTC / USDT"},
-		{"ANTUSDT", model.SessionPerp, model.InstrumentTypeStock, "ANT / USDT · Pre-IPO"},
-		{"TSLAUSDT", model.SessionPerp, model.InstrumentTypeStock, "TSLA / USDT"},
-		{"XAUUSDT", model.SessionPerp, model.InstrumentTypeFuture, "XAU / USDT"},
-		{"EURUSDT", model.SessionPerp, model.InstrumentTypeForex, "EUR / USDT"},
+		{"BTCUSDT", model.MarketModelPerp, model.InstrumentTypeCrypto, "BTC / USDT"},
+		{"ANTUSDT", model.MarketModelPerp, model.InstrumentTypeStock, "ANT / USDT · Pre-IPO"},
+		{"TSLAUSDT", model.MarketModelPerp, model.InstrumentTypeStock, "TSLA / USDT"},
+		{"XAUUSDT", model.MarketModelPerp, model.InstrumentTypeFuture, "XAU / USDT"},
+		{"EURUSDT", model.MarketModelPerp, model.InstrumentTypeForex, "EUR / USDT"},
 	} {
 		item, ok := bySymbol[tc.symbol]
 		if !ok {
 			t.Fatalf("永续目录缺少 %s: %+v", tc.symbol, bySymbol)
 		}
-		if item.ID != "binance:perp:"+tc.symbol || item.SessionID != tc.sessionID || item.InstrumentType != tc.instrumentType || item.Name != tc.name {
+		if item.ID != "binance:perp:"+tc.symbol || item.MarketModelID != tc.marketModelID || item.InstrumentType != tc.instrumentType || item.Name != tc.name {
 			t.Fatalf("%s 分类错误: %+v", tc.symbol, item)
 		}
 	}
@@ -349,7 +349,10 @@ func TestInstrumentsClassifiesContracts(t *testing.T) {
 
 // TestWeightTables 验证两市场权重分档，避免共用一套导致限频误判。
 func TestWeightTables(t *testing.T) {
-	for _, tc := range []struct{ market string; limit, want int }{
+	for _, tc := range []struct {
+		market      string
+		limit, want int
+	}{
 		{model.MarketSpot, 100, 5}, {model.MarketSpot, 500, 25}, {model.MarketSpot, 1000, 50}, {model.MarketSpot, 5000, 250},
 		{model.MarketPerp, 20, 2}, {model.MarketPerp, 100, 5}, {model.MarketPerp, 500, 10}, {model.MarketPerp, 1000, 20},
 	} {
@@ -357,7 +360,10 @@ func TestWeightTables(t *testing.T) {
 			t.Fatalf("%s depth limit=%d 权重 = %d, want %d", tc.market, tc.limit, got, tc.want)
 		}
 	}
-	for _, tc := range []struct{ market string; limit, want int }{
+	for _, tc := range []struct {
+		market      string
+		limit, want int
+	}{
 		{model.MarketSpot, 500, 2}, {model.MarketSpot, 1500, 2},
 		{model.MarketPerp, 50, 1}, {model.MarketPerp, 100, 2}, {model.MarketPerp, 500, 5}, {model.MarketPerp, 1000, 5}, {model.MarketPerp, 1500, 10},
 	} {
@@ -451,5 +457,23 @@ func TestCatchupRejectsMissingIDs(t *testing.T) {
 	defer c.Close()
 	if _, err := c.catchup(context.Background(), stream.Key{Market: model.MarketSpot, Kind: "trades", Symbol: "LTCBTC"}, 28458, 28460); err == nil {
 		t.Fatal("历史页缺 ID 必须报告 gap")
+	}
+}
+
+// TestAggTradesUsesLowercaseMakerFlag 验证 m 与 M 同时出现时只读 m，避免全部成交被判为卖。
+func TestAggTradesUsesLowercaseMakerFlag(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`[{"a":1,"p":"100.00","q":"1","f":1,"l":1,"T":1000,"m":false,"M":true},{"a":2,"p":"101.00","q":"1","f":2,"l":2,"T":2000,"m":true,"M":true}]`))
+	}))
+	defer up.Close()
+	settings := withREST(settingsForTest(t), model.MarketSpot, up.URL)
+	client := New(settings)
+	defer client.Close()
+	trades, err := client.AggTrades(context.Background(), model.MarketSpot, "BTCUSDT", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(trades) != 2 || trades[0].Side != "buy" || trades[1].Side != "sell" {
+		t.Fatalf("side mapping: %+v", trades)
 	}
 }

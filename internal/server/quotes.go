@@ -134,7 +134,7 @@ func (s *Server) liveQuotes(w http.ResponseWriter, r *http.Request) {
 	}
 	keys := make([]stream.Key, len(instruments))
 	for i, instrument := range instruments {
-		keys[i] = stream.Key{Market: instrument.Market, Kind: "bars", Symbol: instrument.Symbol, Period: "daily"}
+		keys[i] = stream.Key{Market: instrument.Market, Kind: "bars", Symbol: instrument.Symbol, Period: "D"}
 	}
 	s.sse(w, r, keys, newQuoteProjection(basis).mapEntry, true, 0)
 }
@@ -144,7 +144,7 @@ func (s *Server) liveQuotes(w http.ResponseWriter, r *http.Request) {
 func (s *Server) quoteBasis(ctx context.Context, instruments []marketSymbol) (map[string][]model.Bar, error) {
 	basis := make(map[string][]model.Bar, len(instruments))
 	for _, instrument := range instruments {
-		bars, err := s.Client.Bars(ctx, instrument.Market, instrument.Symbol, "daily", quoteBasisSize, nil)
+		bars, err := s.Client.Bars(ctx, instrument.Market, instrument.Symbol, "D", quoteBasisSize, nil)
 		if err != nil {
 			return nil, err
 		}
