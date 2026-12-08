@@ -140,7 +140,7 @@ func TestFootprintScan(t *testing.T) {
 	defer up.Close()
 
 	settings := withREST(settingsForTest(t), model.MarketSpot, up.URL)
-	client := New(settings)
+	client := New(settings, nil)
 	defer client.Close()
 
 	series, err := client.Footprint(context.Background(), model.MarketSpot, "BTCUSDT", ranges, "1.00")

@@ -26,6 +26,9 @@ $env:BINANCE_LIVE_TEST='1'; go test ./internal/binance -run '^TestLive' -v
 - 盘口是绝对数量增量，`0` 为删除；序号断档必须重新取基线。
 - 成交与盘口是两套订阅（`trades` / `depth`），盘口变化不得计入成交量。
 - 回退与兼容逻辑一律不写；不确定的状态用显式错误码暴露。
+- 权重预算与冷却只由 `internal/limit` 维护：预算不足或冷却中一律返回
+  `RATE_LIMITED`（HTTP 429 + `Retry-After`），禁止在请求路径里等待。
+  限流状态落盘路径由 `BINANCE_LIMIT_STATE` 决定，默认与 `BINANCE_CACHE_DIR` 同级。
 - **市场是显式维度**：品种 ID 形如 `binance:<market>:<SYMBOL>`，`market` 只允许
   `spot` 与 `perp`。市场只能由 ID 前缀决定，`providerRef.market` 仅用于校验一致性，
   禁止从其它字段推断市场，也禁止跨市场复用同一个订阅 key。
@@ -36,7 +39,8 @@ $env:BINANCE_LIVE_TEST='1'; go test ./internal/binance -run '^TestLive' -v
 |---|---|
 | `internal/config` | 配置与校验：按市场分组的 REST/历史/WS/归档地址与权重预算（含 `BINANCE_PROXY`，默认 `127.0.0.1:6666`） |
 | `internal/model` | V1 契约：`Bar` / `Trade` / `Level` / `Frame` / `Instrument` / `Funding` / `OpenInterest`，以及市场与品种 ID 的唯一定义（`markets.go`）、合约类别到会话与品种类别的映射（`contracts.go`） |
-| `internal/binance` | REST、WebSocket、盘口同步、归档、出口限流 |
+| `internal/binance` | REST、WebSocket、盘口同步、归档；限流耦合已剥离 |
+| `internal/limit` | 权重预算准入、状态与持久化：窗口 / 已用权重 / 冷却，只决策不等待 |
 | `internal/stream` | 共享订阅 Hub：回放、背压、空闲回收 |
 | `internal/server` | HTTP / SSE / NDJSON 路由与 envelope |
 

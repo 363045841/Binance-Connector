@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -43,25 +44,34 @@ type Settings struct {
 	Address                 string
 	Markets                 map[string]MarketSettings
 	CacheDir, APIKey, Proxy string
-	HTTPTimeout             time.Duration
-	ArchiveTimeout          time.Duration
-	WriteTimeout            time.Duration
-	KeepAlive               time.Duration
-	IdleGrace               time.Duration
-	ReconnectMin            time.Duration
-	ReconnectMax            time.Duration
-	BufferSize              int
-	ReplaySize              int
-	MaxStreams              int
-	SnapshotLimit           int
-	CatchupPages            int
-	MaxBookLevels           int
+	// LimitState 是权重窗口与冷却的持久化文件；空串表示只保存在内存。
+	LimitState     string
+	HTTPTimeout    time.Duration
+	ArchiveTimeout time.Duration
+	WriteTimeout   time.Duration
+	KeepAlive      time.Duration
+	IdleGrace      time.Duration
+	ReconnectMin   time.Duration
+	ReconnectMax   time.Duration
+	BufferSize     int
+	ReplaySize     int
+	MaxStreams     int
+	SnapshotLimit  int
+	CatchupPages   int
+	MaxBookLevels  int
 	// AllowedOrigins 是 loopback 之外额外放行的浏览器来源；loopback 始终允许。
 	AllowedOrigins []string
 }
 
 // ProxyOff 表示显式直连；BINANCE_PROXY 设为该值时忽略默认代理。
 const ProxyOff = "direct"
+
+// defaultLimitStatePath 把账本放在归档缓存的同级目录：
+// 桌面端传 userData/binance/archives，账本落在 userData/binance/rate-limit.json，
+// 不依赖可能被清理工具删除的系统缓存目录。
+func defaultLimitStatePath(cacheDir string) string {
+	return filepath.Join(filepath.Dir(cacheDir), "rate-limit.json")
+}
 
 // Load 从环境读取配置，缺省仅监听本机；代理默认对齐同仓库本地转发端口。
 func Load() (Settings, error) {
@@ -86,6 +96,7 @@ func Load() (Settings, error) {
 		CacheDir: text("BINANCE_CACHE_DIR", "data/archives"), APIKey: os.Getenv("BINANCE_API_KEY"),
 		Proxy: text("BINANCE_PROXY", text("HTTPS_PROXY", text("HTTP_PROXY", "http://127.0.0.1:6666"))),
 	}
+	s.LimitState = explicitEnv("BINANCE_LIMIT_STATE", defaultLimitStatePath(s.CacheDir))
 	origins, err := parseOrigins("BINANCE_ALLOWED_ORIGINS")
 	if err != nil {
 		return s, err
@@ -202,6 +213,14 @@ func parseOrigins(key string) ([]string, error) {
 func text(key, fallback string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
+	}
+	return fallback
+}
+
+// explicitEnv 返回显式环境值，空串保留为空（用于可关闭的开关）；未设置时用默认值。
+func explicitEnv(key, fallback string) string {
+	if value, ok := os.LookupEnv(key); ok {
+		return value
 	}
 	return fallback
 }

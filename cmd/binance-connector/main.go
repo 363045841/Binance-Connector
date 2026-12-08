@@ -12,6 +12,7 @@ import (
 
 	"binanceconnector/internal/binance"
 	"binanceconnector/internal/config"
+	"binanceconnector/internal/limit"
 	"binanceconnector/internal/model"
 	"binanceconnector/internal/server"
 )
@@ -23,7 +24,12 @@ func main() {
 		slog.Error("配置无效", "error", err)
 		os.Exit(1)
 	}
-	api := server.New(binance.New(settings), settings)
+	// 权重窗口与冷却落盘：重启后沿用上次的限流状态，避免频繁起停重新透支上游额度。
+	var store limit.Store
+	if settings.LimitState != "" {
+		store = limit.OpenFileStore(settings.LimitState)
+	}
+	api := server.New(binance.New(settings, store), settings)
 	httpServer := &http.Server{Addr: settings.Address, Handler: api, ReadTimeout: settings.HTTPTimeout, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 1 << 20}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

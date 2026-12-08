@@ -64,6 +64,8 @@ func apiSettings(t *testing.T) config.Settings {
 		t.Fatal(err)
 	}
 	s.CacheDir = t.TempDir()
+	s.LimitState = ""
+	s.Proxy = config.ProxyOff
 	return s
 }
 
@@ -80,7 +82,7 @@ func TestValidationAndCapabilities(t *testing.T) {
 	s := editMarket(apiSettings(t), model.MarketSpot, func(m *config.MarketSettings) {
 		m.REST = "http://127.0.0.1:1"
 	})
-	api := New(binance.New(s), s)
+	api := New(binance.New(s, nil), s)
 	defer api.Close()
 	for _, tc := range []struct {
 		method, path, body string
@@ -181,7 +183,7 @@ func TestSearchMergesMarkets(t *testing.T) {
 	defer up.Close()
 	s := editMarket(apiSettings(t), model.MarketSpot, func(m *config.MarketSettings) { m.REST = up.URL })
 	s = editMarket(s, model.MarketPerp, func(m *config.MarketSettings) { m.REST = up.URL })
-	api := New(binance.New(s), s)
+	api := New(binance.New(s, nil), s)
 	defer api.Close()
 	// 省略 market 时两个市场都搜，同代码现货在前（与「不带后缀即现货」一致）。
 	if got := strings.Join(instrumentIDs(searchItems(t, api, `{"sourceId":"binance","keyword":"BTCUSDT","limit":10}`)), ","); got != "binance:spot:BTCUSDT,binance:perp:BTCUSDT" {
@@ -225,7 +227,7 @@ func TestSearchTradFiPerpetual(t *testing.T) {
 	defer up.Close()
 	s := editMarket(apiSettings(t), model.MarketSpot, func(m *config.MarketSettings) { m.REST = up.URL })
 	s = editMarket(s, model.MarketPerp, func(m *config.MarketSettings) { m.REST = up.URL })
-	api := New(binance.New(s), s)
+	api := New(binance.New(s, nil), s)
 	defer api.Close()
 
 	// Pre-IPO 永续按 stock 归类并落在永续市场会话上。
@@ -249,7 +251,7 @@ func TestSearchTradFiPerpetual(t *testing.T) {
 func TestCORSAllowlistAndPrivateNetwork(t *testing.T) {
 	s := editMarket(apiSettings(t), model.MarketSpot, func(m *config.MarketSettings) { m.REST = "http://127.0.0.1:1" })
 	s.AllowedOrigins = []string{"https://demo.example"}
-	api := New(binance.New(s), s)
+	api := New(binance.New(s, nil), s)
 	defer api.Close()
 
 	allowed := httptest.NewRecorder()
@@ -310,7 +312,7 @@ func TestSSETradeCatchup(t *testing.T) {
 		m.Historical = up.URL
 		m.REST = up.URL
 	})
-	api := New(binance.New(s), s)
+	api := New(binance.New(s, nil), s)
 	defer api.Close()
 	local := httptest.NewServer(api)
 	defer local.Close()
@@ -348,5 +350,41 @@ func TestSSETradeCatchup(t *testing.T) {
 	}
 	if strings.Join(ids, ",") != "12345,12346,12347" {
 		t.Fatalf("成交丢失、重复或乱序: %v; %v", ids, scanner.Err())
+	}
+}
+
+// TestBarsLocalRateLimit 验证本地预算用尽时 REST 立即返回 429 + Retry-After，
+// 不再继续访问上游，也不再让请求挂起。
+func TestBarsLocalRateLimit(t *testing.T) {
+	hits := 0
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		_, _ = w.Write([]byte(`[[1794003000000,"1","2","0.5","1.5","10",1794003599999,"15",3,"6","9","0"]]`))
+	}))
+	defer up.Close()
+	s := editMarket(apiSettings(t), model.MarketSpot, func(m *config.MarketSettings) {
+		m.REST = up.URL
+		m.WeightPerMinute = 2
+	})
+	api := New(binance.New(s, nil), s)
+	defer api.Close()
+	body := `{"sourceId":"binance","instrument":{"id":"binance:spot:BTCUSDT","symbol":"BTCUSDT"},"period":"1","adjustment":"none","aggregation":"original","limit":1}`
+
+	first := httptest.NewRecorder()
+	api.ServeHTTP(first, httptest.NewRequest("POST", prefix+"/bars", strings.NewReader(body)))
+	if first.Code != 200 {
+		t.Fatalf("首次请求应成功: %d %s", first.Code, first.Body.String())
+	}
+
+	second := httptest.NewRecorder()
+	api.ServeHTTP(second, httptest.NewRequest("POST", prefix+"/bars", strings.NewReader(body)))
+	if second.Code != 429 {
+		t.Fatalf("预算用尽应返回 429: %d %s", second.Code, second.Body.String())
+	}
+	if second.Header().Get("Retry-After") == "" {
+		t.Fatal("429 必须带 Retry-After")
+	}
+	if hits != 1 {
+		t.Fatalf("被拒绝的请求不应访问上游，命中 %d 次", hits)
 	}
 }

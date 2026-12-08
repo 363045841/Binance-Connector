@@ -25,6 +25,8 @@ func settingsForTest(t *testing.T) config.Settings {
 		t.Fatal(err)
 	}
 	s.CacheDir = t.TempDir()
+	s.LimitState = ""
+	s.Proxy = config.ProxyOff
 	return s
 }
 
@@ -173,7 +175,7 @@ func TestRESTCursorAndBars(t *testing.T) {
 	defer up.Close()
 	s := withREST(settingsForTest(t), model.MarketSpot, up.URL)
 	s.APIKey = "test-key"
-	c := New(s)
+	c := New(s, nil)
 	defer c.Close()
 	from := int64(28457)
 	trades, err := c.Trades(context.Background(), model.MarketSpot, "LTCBTC", &from, 1000)
@@ -220,7 +222,7 @@ func TestPerpEndpoints(t *testing.T) {
 	defer up.Close()
 	s := withMarket(settingsForTest(t), model.MarketPerp, func(m *config.MarketSettings) { m.REST = up.URL })
 	s.APIKey = "test-key"
-	c := New(s)
+	c := New(s, nil)
 	defer c.Close()
 	ctx := context.Background()
 	raw, err := c.Trades(ctx, model.MarketPerp, "BTCUSDT", nil, 2)
@@ -260,7 +262,7 @@ func TestPerpOnlyCapabilities(t *testing.T) {
 	s := settingsForTest(t)
 	// 指向不可达地址：若实现仍发请求，会因超时或连接失败暴露，而不是立刻返回能力错误。
 	s = withREST(s, model.MarketSpot, "http://127.0.0.1:1")
-	c := New(s)
+	c := New(s, nil)
 	defer c.Close()
 	ctx := context.Background()
 	if _, err := c.PremiumIndex(ctx, model.MarketSpot, "BTCUSDT"); err == nil {
@@ -307,7 +309,7 @@ func TestInstrumentsClassifiesContracts(t *testing.T) {
 	defer up.Close()
 	s := withREST(settingsForTest(t), model.MarketSpot, up.URL)
 	s = withREST(s, model.MarketPerp, up.URL)
-	c := New(s)
+	c := New(s, nil)
 	defer c.Close()
 	ctx := context.Background()
 
@@ -394,7 +396,7 @@ func TestStreamPaths(t *testing.T) {
 	}
 }
 
-// TestRateLimitCooldown 验证 429 不自动重试且其他请求遵守共享冷却。
+// TestRateLimitCooldown 验证 429 不自动重试，且冷却期内的后续请求立即返回限流错误。
 func TestRateLimitCooldown(t *testing.T) {
 	calls := 0
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -405,17 +407,22 @@ func TestRateLimitCooldown(t *testing.T) {
 	}))
 	defer up.Close()
 	s := withREST(settingsForTest(t), model.MarketSpot, up.URL)
-	c := New(s)
+	c := New(s, nil)
 	defer c.Close()
 	err := c.Ping(context.Background(), model.MarketSpot)
 	var remote *Error
 	if !errors.As(err, &remote) || remote.Code != "RATE_LIMITED" || remote.RetryAfter != time.Minute {
 		t.Fatalf("限频信息丢失: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
-	defer cancel()
-	if err := c.Ping(ctx, model.MarketSpot); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("冷却应可取消: %v", err)
+
+	start := time.Now()
+	err = c.Ping(context.Background(), model.MarketSpot)
+	var limited *Error
+	if !errors.As(err, &limited) || limited.Code != "RATE_LIMITED" || limited.RetryAfter <= 0 {
+		t.Fatalf("冷却期应返回限流错误: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 50*time.Millisecond {
+		t.Fatalf("冷却期不应等待，实际耗时 %s", elapsed)
 	}
 	if calls != 1 {
 		t.Fatalf("冷却期间仍访问上游: %d", calls)
@@ -436,7 +443,7 @@ func TestRateLimitIsolatedPerMarket(t *testing.T) {
 	defer healthy.Close()
 	s := withREST(settingsForTest(t), model.MarketSpot, limited.URL)
 	s = withREST(s, model.MarketPerp, healthy.URL)
-	c := New(s)
+	c := New(s, nil)
 	defer c.Close()
 	if err := c.Ping(context.Background(), model.MarketSpot); err == nil {
 		t.Fatal("现货应触发限频")
@@ -453,7 +460,7 @@ func TestCatchupRejectsMissingIDs(t *testing.T) {
 	}))
 	defer up.Close()
 	s := withREST(settingsForTest(t), model.MarketSpot, up.URL)
-	c := New(s)
+	c := New(s, nil)
 	defer c.Close()
 	if _, err := c.catchup(context.Background(), stream.Key{Market: model.MarketSpot, Kind: "trades", Symbol: "LTCBTC"}, 28458, 28460); err == nil {
 		t.Fatal("历史页缺 ID 必须报告 gap")
@@ -467,7 +474,7 @@ func TestAggTradesUsesLowercaseMakerFlag(t *testing.T) {
 	}))
 	defer up.Close()
 	settings := withREST(settingsForTest(t), model.MarketSpot, up.URL)
-	client := New(settings)
+	client := New(settings, nil)
 	defer client.Close()
 	trades, err := client.AggTrades(context.Background(), model.MarketSpot, "BTCUSDT", nil)
 	if err != nil {

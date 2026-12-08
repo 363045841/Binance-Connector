@@ -65,7 +65,7 @@ func TestArchiveChecksumStreamingAndReuse(t *testing.T) {
 	}))
 	defer up.Close()
 	s := withArchive(settingsForTest(t), model.MarketSpot, up.URL)
-	c := New(s)
+	c := New(s, nil)
 	defer c.Close()
 	var wg sync.WaitGroup
 	paths := make(chan string, 8)
@@ -127,7 +127,7 @@ func TestArchivePerpLayout(t *testing.T) {
 	}))
 	defer up.Close()
 	s := withArchive(settingsForTest(t), model.MarketPerp, up.URL)
-	c := New(s)
+	c := New(s, nil)
 	defer c.Close()
 	path, err := c.Archive(context.Background(), model.MarketPerp, "BTCUSDT", "2026-11-05")
 	if err != nil {
@@ -167,7 +167,7 @@ func TestArchiveRejectsChecksumMismatch(t *testing.T) {
 	}))
 	defer up.Close()
 	s := withArchive(settingsForTest(t), model.MarketSpot, up.URL)
-	c := New(s)
+	c := New(s, nil)
 	defer c.Close()
 	if _, err := c.Archive(context.Background(), model.MarketSpot, "BNBBTC", "2025-01-01"); err == nil {
 		t.Fatal("损坏归档不应缓存")
