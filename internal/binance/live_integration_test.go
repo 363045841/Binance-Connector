@@ -206,7 +206,7 @@ func TestLiveDepthAndBars(t *testing.T) {
 			if err := json.Unmarshal(entry.Data, &f); err != nil {
 				t.Fatal(err)
 			}
-			if f.Type == "forming" || f.Type == "closed" {
+			if f.Type == "bar" && (f.State == "forming" || f.State == "closed") {
 				if f.Bar == nil || f.Bar.Timestamp%60000 != 0 || f.Bar.Volume < 0 {
 					t.Fatalf("实际 K 线字段无效: %+v", f.Bar)
 				}

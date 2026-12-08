@@ -43,6 +43,7 @@ func newQuoteProjection(basis map[string][]model.Bar) *quoteProjection {
 func (p *quoteProjection) mapEntry(entry stream.Entry) (stream.Entry, bool) {
 	var frame struct {
 		Type         string      `json:"type"`
+		State        string      `json:"state"`
 		InstrumentID string      `json:"instrumentId"`
 		Bar          *model.Bar  `json:"bar"`
 		Bars         []model.Bar `json:"bars"`
@@ -56,8 +57,8 @@ func (p *quoteProjection) mapEntry(entry stream.Entry) (stream.Entry, bool) {
 		for _, bar := range frame.Bars {
 			p.upsert(frame.InstrumentID, bar)
 		}
-	case "forming", "closed":
-		if frame.Bar == nil {
+	case "bar":
+		if (frame.State != "forming" && frame.State != "closed") || frame.Bar == nil {
 			return entry, false
 		}
 		p.upsert(frame.InstrumentID, *frame.Bar)

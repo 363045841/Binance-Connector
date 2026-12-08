@@ -583,7 +583,46 @@ func (s *Server) liveBars(w http.ResponseWriter, r *http.Request) {
 	for i, instrument := range instruments {
 		keys[i] = stream.Key{Market: instrument.Market, Kind: "bars", Symbol: instrument.Symbol, Period: period}
 	}
-	s.sse(w, r, keys, nil, true, 1)
+	s.sse(w, r, keys, mapLiveBarEntry, true, 1)
+}
+
+// mapLiveBarEntry 把内部共享 Topic 的连接状态帧转换为 V1.1 流协议 status 帧，
+// 过滤成交流专用的 CONNECTING 占位，避免客户端按 V1.1 校验时将 code 字段判为协议错误。
+func mapLiveBarEntry(entry stream.Entry) (stream.Entry, bool) {
+	var frame struct {
+		Type         string `json:"type"`
+		Code         string `json:"code"`
+		Message      string `json:"message"`
+		InstrumentID string `json:"instrumentId"`
+	}
+	if err := json.Unmarshal(entry.Data, &frame); err != nil || frame.Type != "status" {
+		return entry, true
+	}
+	var status, detail string
+	switch frame.Code {
+	case "CONNECTING":
+		return entry, false
+	case "CONNECTED":
+		status = "live"
+	case "DISCONNECTED":
+		status = "upstream-error"
+		detail = frame.Message
+	default:
+		return entry, false
+	}
+	payload := map[string]any{
+		"type":         "status",
+		"instrumentId": frame.InstrumentID,
+		"status":       status,
+	}
+	if detail != "" {
+		payload["detail"] = detail
+	}
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return entry, false
+	}
+	return stream.Entry{ID: entry.ID, Seq: entry.Seq, Data: data}, true
 }
 
 // liveTrades 为 raw 和 aggregated 创建隔离的订阅及回放空间。
