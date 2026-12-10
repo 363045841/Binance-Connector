@@ -107,7 +107,9 @@ func Load() (Settings, error) {
 		dst      *time.Duration
 		fallback time.Duration
 	}{
-		{"BINANCE_HTTP_TIMEOUT", &s.HTTPTimeout, 20 * time.Second},
+		// 桌面端一次行情失败最坏要等 63 秒（缓存层 3 次重试），
+		// 默认超时降到 10 秒，让上层退避更早接管。
+		{"BINANCE_HTTP_TIMEOUT", &s.HTTPTimeout, 10 * time.Second},
 		{"BINANCE_ARCHIVE_TIMEOUT", &s.ArchiveTimeout, 5 * time.Minute},
 		{"BINANCE_WRITE_TIMEOUT", &s.WriteTimeout, 15 * time.Second},
 		{"BINANCE_KEEPALIVE", &s.KeepAlive, 15 * time.Second},

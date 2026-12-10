@@ -59,7 +59,8 @@ func New(c *binance.Client, s config.Settings) *Server {
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		failure(w, "NOT_FOUND", "接口不存在或请求方法不匹配", 404, 0)
 	})
-	server.handler = server.cors(mux)
+	// 失败日志在最外层，CORS 拒绝与兜底 404 都经过它。
+	server.handler = failureLogger(server.cors(mux))
 	return server
 }
 
