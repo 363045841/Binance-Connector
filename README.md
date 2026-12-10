@@ -68,6 +68,7 @@ $env:BINANCE_LIVE_TEST='1'; go test ./internal/binance -run '^TestLive' -v
 | `BINANCE_SYNC_TIMEOUT` | `10s` | 盘口首个增量的同步上限 |
 | `BINANCE_WS_READ_TIMEOUT` | `90s` | 上游 WS 读空闲上限 |
 | `BINANCE_SSE_WRITE_TIMEOUT` | `15s` | SSE 单次写截止时间 |
+| `BINANCE_IDLE_TIMEOUT` | `60s` | HTTP keep-alive 空闲上限 |
 | `BINANCE_KEEPALIVE` | `15s` | SSE keepalive 间隔 |
 | `BINANCE_STREAM_BUFFER` | `512` | 每条流的缓冲事件数 |
 | `BINANCE_REPLAY_SIZE` | `2048` | SSE/订阅回放窗口 |

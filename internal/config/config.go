@@ -57,6 +57,7 @@ type Settings struct {
 	SyncTimeout     time.Duration
 	WSReadTimeout   time.Duration
 	SSEWriteTimeout time.Duration
+	IdleTimeout     time.Duration
 	KeepAlive       time.Duration
 	IdleGrace       time.Duration
 	ReconnectMin    time.Duration
@@ -125,6 +126,7 @@ func Load() (Settings, error) {
 		{"BINANCE_SYNC_TIMEOUT", &s.SyncTimeout, 10 * time.Second},
 		{"BINANCE_WS_READ_TIMEOUT", &s.WSReadTimeout, 90 * time.Second},
 		{"BINANCE_SSE_WRITE_TIMEOUT", &s.SSEWriteTimeout, 15 * time.Second},
+		{"BINANCE_IDLE_TIMEOUT", &s.IdleTimeout, 60 * time.Second},
 		{"BINANCE_KEEPALIVE", &s.KeepAlive, 15 * time.Second},
 		{"BINANCE_IDLE_GRACE", &s.IdleGrace, 30 * time.Second},
 		{"BINANCE_RECONNECT_MIN", &s.ReconnectMin, time.Second},

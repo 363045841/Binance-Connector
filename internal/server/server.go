@@ -17,7 +17,6 @@ import (
 	"strings"
 	"time"
 
-	"binanceconnector/internal/binance"
 	"binanceconnector/internal/budget"
 	"binanceconnector/internal/config"
 	"binanceconnector/internal/model"
@@ -27,16 +26,36 @@ import (
 
 const prefix = "/api/" + protocol.Version + "/market-data"
 
+// MarketData 是 server 依赖的行情能力；由 binance.Client 实现。
+// server 只依赖这组能力，不直接接触上游传输、盘口或归档的内部类型。
+type MarketData interface {
+	Ping(ctx context.Context, market string) error
+	Instruments(ctx context.Context, market string) ([]model.Instrument, error)
+	Bars(ctx context.Context, market, symbol, period string, limit int, before *int64) ([]model.Bar, error)
+	Trades(ctx context.Context, market, symbol string, fromID *int64, limit int) ([]model.Trade, error)
+	AggTrades(ctx context.Context, market, symbol string, query url.Values) ([]model.Trade, error)
+	TradeRange(ctx context.Context, market, symbol string, from, to int64) ([]model.Trade, error)
+	Footprint(ctx context.Context, market, symbol string, ranges []model.FootprintRange, rowSize string) (model.FootprintSeries, error)
+	DepthFrame(ctx context.Context, market, symbol string, limit, maxLevels int) (model.Frame, error)
+	PremiumIndex(ctx context.Context, market, symbol string) (model.Funding, error)
+	FundingRate(ctx context.Context, market, symbol string, limit int) ([]model.Funding, error)
+	OpenInterest(ctx context.Context, market, symbol string) (model.OpenInterest, error)
+	Archive(ctx context.Context, market, symbol, date string) (string, error)
+	ReadArchiveTrades(ctx context.Context, filename, market, date string, emit func(model.Trade) error) error
+	Run(ctx context.Context, key stream.Key, topic *stream.Topic)
+	Close()
+}
+
 // Server 持有依赖与路由；关闭流资源与 HTTP 监听分别由 main 编排。
 type Server struct {
-	Client   *binance.Client
+	Client   MarketData
 	Hub      *stream.Hub
 	Settings config.Settings
 	handler  http.Handler
 }
 
 // New 装配标准库路由；成交与深度扩展不复用旧版 /api/binance 路径。
-func New(c *binance.Client, s config.Settings) *Server {
+func New(c MarketData, s config.Settings) *Server {
 	server := &Server{Client: c, Hub: stream.NewHub(s, c.Run), Settings: s}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
@@ -563,17 +582,12 @@ func (s *Server) depth(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = n
 	}
-	snap, err := s.Client.Depth(r.Context(), market, symbol, limit)
+	book, err := s.Client.DepthFrame(r.Context(), market, symbol, limit, s.Settings.MaxBookLevels)
 	if err != nil {
 		upstream(w, err)
 		return
 	}
-	book, err := binance.NewBook(market, symbol, snap, s.Settings.MaxBookLevels)
-	if err != nil {
-		upstream(w, err)
-		return
-	}
-	success(w, book.Snapshot())
+	success(w, book)
 }
 
 // liveBars 复用当前图表 v2 实时 K 线 URL 与帧类型。
@@ -689,7 +703,7 @@ func (s *Server) sse(w http.ResponseWriter, r *http.Request, keys []stream.Key, 
 		return control.Flush()
 	}
 	_ = control.SetWriteDeadline(time.Now().Add(s.Settings.SSEWriteTimeout))
-	if err := writeHello(w, control, live, keys, snapshotSize, &seq); err != nil {
+	if err := writeHello(w, control, live, keys, snapshotSize, &seq, s.Settings.SSEWriteTimeout); err != nil {
 		return
 	}
 	for _, sub := range subs {
@@ -746,9 +760,10 @@ func writeHello(
 	keys []stream.Key,
 	snapshotSize int,
 	seq *int64,
+	writeTimeout time.Duration,
 ) error {
 	if !live {
-		_ = control.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		_ = control.SetWriteDeadline(time.Now().Add(writeTimeout))
 		if _, err := io.WriteString(w, "retry: 2000\n\n"); err != nil {
 			return err
 		}
@@ -823,7 +838,7 @@ func (s *Server) archive(w http.ResponseWriter, r *http.Request) {
 	if err := write(map[string]any{"type": "begin", "sourceId": model.SourceID, "market": market, "symbol": symbol, "date": date, "kind": "aggregated", "volumeUnit": "baseAsset"}); err != nil {
 		return
 	}
-	err = binance.ReadArchive(r.Context(), filename, market, date, func(t model.Trade) error {
+	err = s.Client.ReadArchiveTrades(r.Context(), filename, market, date, func(t model.Trade) error {
 		if err := write(map[string]any{"type": "trade", "trade": t}); err != nil {
 			return err
 		}

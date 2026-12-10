@@ -57,6 +57,11 @@ func TestHTTPClientOnlyInTransport(t *testing.T) {
 	assertOnlyIn(t, "http.Client{", "internal/binance/")
 }
 
+// TestServerDoesNotImportTransport 验证 server 只依赖 MarketData 接口，不直接引用上游适配层。
+func TestServerDoesNotImportTransport(t *testing.T) {
+	assertOnlyIn(t, `"binanceconnector/internal/binance"`, "cmd/")
+}
+
 // TestTimeoutsOnlyInBudget 验证请求截止时间只能由 budget 包创建；cmd 的进程关闭除外。
 func TestTimeoutsOnlyInBudget(t *testing.T) {
 	assertOnlyIn(t, "context.WithTimeout(", "internal/budget/", "cmd/")

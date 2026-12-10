@@ -275,6 +275,24 @@ func transportError(ctx context.Context, err error) error {
 	return protocol.New(protocol.UpstreamUnavailable, err.Error())
 }
 
+// DepthFrame 返回带连续序号的盘口基线帧；盘口生命周期（快照 + 编号校验）只在适配层维护。
+func (c *Client) DepthFrame(ctx context.Context, market, symbol string, limit, maxLevels int) (model.Frame, error) {
+	snapshot, err := c.Depth(ctx, market, symbol, limit)
+	if err != nil {
+		return model.Frame{}, err
+	}
+	book, err := NewBook(market, symbol, snapshot, maxLevels)
+	if err != nil {
+		return model.Frame{}, protocol.New(protocol.UpstreamUnavailable, err.Error())
+	}
+	return book.Snapshot(), nil
+}
+
+// ReadArchiveTrades 读取已下载的归档并逐笔回调，保持 server 不接触归档格式细节。
+func (c *Client) ReadArchiveTrades(ctx context.Context, filename, market, date string, emit func(model.Trade) error) error {
+	return ReadArchive(ctx, filename, market, date, emit)
+}
+
 // get 解码有大小上限的 REST JSON，失败返回协议错误而非部分结果。
 func (c *Client) get(ctx context.Context, market string, endpoint config.Endpoint, path string, query url.Values, weight int, key bool, out any) error {
 	resp, err := c.request(ctx, market, endpoint, path, query, weight, key)
