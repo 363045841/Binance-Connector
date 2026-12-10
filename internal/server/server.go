@@ -24,7 +24,7 @@ import (
 	"binanceconnector/internal/stream"
 )
 
-const prefix = "/api/" + protocol.Version + "/market-data"
+const prefix = "/api/v" + protocol.Version + "/market-data"
 
 // MarketData 是 server 依赖的行情能力；由 binance.Client 实现。
 // server 只依赖这组能力，不直接接触上游传输、盘口或归档的内部类型。
