@@ -1,4 +1,4 @@
-// 本文件验证 V1 HTTP 契约和跨真实 HTTP/WebSocket/SSE 的成交回补行为。
+// 本文件验证 v2 HTTP 契约和跨真实 HTTP/WebSocket/SSE 的成交回补行为。
 package server
 
 import (
@@ -19,6 +19,7 @@ import (
 	"binanceconnector/internal/binance"
 	"binanceconnector/internal/config"
 	"binanceconnector/internal/model"
+	"binanceconnector/internal/protocol"
 	"github.com/gorilla/websocket"
 )
 
@@ -30,11 +31,11 @@ func TestUpstreamErrorMapping(t *testing.T) {
 		status int
 		code   string
 	}{
-		{"预算超限", &binance.Error{Status: 422, Code: "RESOURCE_EXHAUSTED", Message: "成交范围超过预算"}, 422, "RESOURCE_EXHAUSTED"},
-		{"限频", &binance.Error{Status: 429, Code: "RATE_LIMITED", Message: "Too many requests"}, 429, "RATE_LIMITED"},
-		{"区域受限", &binance.Error{Status: 403, Code: "ACCESS_DENIED", Message: "restricted"}, 403, "ACCESS_DENIED"},
-		{"请求无效", &binance.Error{Status: 400, Code: "INVALID_REQUEST", Message: "bad request"}, 400, "INVALID_REQUEST"},
-		{"上游 404", &binance.Error{Status: 404, Code: "NOT_FOUND", Message: "unknown symbol"}, 404, "NOT_FOUND"},
+		{"预算超限", &protocol.Error{Code: protocol.ResourceExhausted, Message: "成交范围超过预算"}, 422, "RESOURCE_EXHAUSTED"},
+		{"限频", &protocol.Error{Code: protocol.RateLimited, Message: "Too many requests"}, 429, "RATE_LIMITED"},
+		{"区域受限", &protocol.Error{Code: protocol.AccessDenied, Message: "restricted"}, 403, "ACCESS_DENIED"},
+		{"请求无效", &protocol.Error{Code: protocol.InvalidRequest, Message: "bad request"}, 400, "INVALID_REQUEST"},
+		{"上游 404", &protocol.Error{Code: protocol.NotFound, Message: "unknown symbol"}, 404, "NOT_FOUND"},
 		{"超时", context.DeadlineExceeded, 504, "TIMEOUT"},
 		{"其它错误", errors.New("connection refused"), 502, "UPSTREAM_UNAVAILABLE"},
 	} {
@@ -80,7 +81,7 @@ func editMarket(s config.Settings, market string, edit func(*config.MarketSettin
 	return s
 }
 
-// TestValidationAndCapabilities 验证跨市场拒绝、V1 envelope 和健康检查。
+// TestValidationAndCapabilities 验证跨市场拒绝、v2 envelope 和健康检查。
 func TestValidationAndCapabilities(t *testing.T) {
 	s := editMarket(apiSettings(t), model.MarketSpot, func(m *config.MarketSettings) {
 		m.REST = "http://127.0.0.1:1"

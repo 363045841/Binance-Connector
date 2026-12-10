@@ -1,4 +1,4 @@
-// Package model 定义对外 V1 行情、成交和订单簿契约。
+// Package model 定义对外 v2 行情、成交和订单簿契约。
 package model
 
 import (
@@ -14,7 +14,7 @@ const SourceID = "binance"
 var Periods = map[string]string{"1": "1m", "5": "5m", "15": "15m", "30": "30m", "60": "1h", "240": "4h", "D": "1d", "W": "1w", "M": "1M"}
 var PeriodNames = []string{"1", "5", "15", "30", "60", "240", "D", "W", "M"}
 
-// Bar 为图表 V1 数值 K 线，volume 使用基础资产数量。
+// Bar 为图表 v2 数值 K 线，volume 使用基础资产数量。
 type Bar struct {
 	Timestamp int64   `json:"timestamp"`
 	Open      float64 `json:"open"`
@@ -105,7 +105,7 @@ func LiveBarsFrame(kind, market, symbol string) Frame {
 	return frame
 }
 
-// Instrument 为 V1 品种目录的稳定标识及最小价格/数量步长。
+// Instrument 为 v2 品种目录的稳定标识及最小价格/数量步长。
 type Instrument struct {
 	ID             string            `json:"id"`
 	SourceID       string            `json:"sourceId"`

@@ -3,13 +3,13 @@ package model
 
 import "strings"
 
-// V1 支持的上游市场：同源不同合约的产品靠市场维度区分，ID 前缀即市场。
+// v2 支持的上游市场：同源不同合约的产品靠市场维度区分，ID 前缀即市场。
 const (
 	MarketSpot = "spot"
 	MarketPerp = "perp"
 )
 
-// marketPrefix 是市场与 V1 品种 ID 前缀的唯一定义处；解析按声明顺序匹配。
+// marketPrefix 是市场与 v2 品种 ID 前缀的唯一定义处；解析按声明顺序匹配。
 var marketPrefix = []struct {
 	market string
 	prefix string
@@ -31,7 +31,7 @@ func ValidMarket(market string) bool {
 	return false
 }
 
-// InstrumentID 把市场与交易对转换为 V1 稳定品种 ID；未知市场返回空串。
+// InstrumentID 把市场与交易对转换为 v2 稳定品种 ID；未知市场返回空串。
 func InstrumentID(market, symbol string) string {
 	for _, item := range marketPrefix {
 		if item.market == market {
@@ -41,7 +41,7 @@ func InstrumentID(market, symbol string) string {
 	return ""
 }
 
-// SymbolFromInstrumentID 解析 V1 品种 ID 的市场与交易对；前缀或交易对非法时返回 false。
+// SymbolFromInstrumentID 解析 v2 品种 ID 的市场与交易对；前缀或交易对非法时返回 false。
 func SymbolFromInstrumentID(value string) (market, symbol string, ok bool) {
 	for _, item := range marketPrefix {
 		if rest, found := strings.CutPrefix(value, item.prefix); found {

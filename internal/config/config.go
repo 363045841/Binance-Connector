@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"binanceconnector/internal/budget"
 	"binanceconnector/internal/model"
 )
 
@@ -40,25 +41,32 @@ func (m MarketSettings) Base(endpoint Endpoint) string {
 }
 
 // Settings 定义 HTTP、上游访问、流缓存及历史文件参数。
+//
+// 时间参数按“一次请求花多久”组织：Budgets 是请求档位（唯一时钟），
+// Connect/Header/Sync 是传输层快速失败守卫，SSE/WS 各自有独立的流超时。
+// 不再提供“每次尝试总超时”，避免重试与超时相乘。
 type Settings struct {
 	Address                 string
 	Markets                 map[string]MarketSettings
 	CacheDir, APIKey, Proxy string
 	// LimitState 是权重窗口与冷却的持久化文件；空串表示只保存在内存。
-	LimitState     string
-	HTTPTimeout    time.Duration
-	ArchiveTimeout time.Duration
-	WriteTimeout   time.Duration
-	KeepAlive      time.Duration
-	IdleGrace      time.Duration
-	ReconnectMin   time.Duration
-	ReconnectMax   time.Duration
-	BufferSize     int
-	ReplaySize     int
-	MaxStreams     int
-	SnapshotLimit  int
-	CatchupPages   int
-	MaxBookLevels  int
+	LimitState      string
+	Budgets         budget.Limits
+	ConnectTimeout  time.Duration
+	HeaderTimeout   time.Duration
+	SyncTimeout     time.Duration
+	WSReadTimeout   time.Duration
+	SSEWriteTimeout time.Duration
+	KeepAlive       time.Duration
+	IdleGrace       time.Duration
+	ReconnectMin    time.Duration
+	ReconnectMax    time.Duration
+	BufferSize      int
+	ReplaySize      int
+	MaxStreams      int
+	SnapshotLimit   int
+	CatchupPages    int
+	MaxBookLevels   int
 	// AllowedOrigins 是 loopback 之外额外放行的浏览器来源；loopback 始终允许。
 	AllowedOrigins []string
 }
@@ -109,9 +117,14 @@ func Load() (Settings, error) {
 	}{
 		// 桌面端一次行情失败最坏要等 63 秒（缓存层 3 次重试），
 		// 默认超时降到 10 秒，让上层退避更早接管。
-		{"BINANCE_HTTP_TIMEOUT", &s.HTTPTimeout, 10 * time.Second},
-		{"BINANCE_ARCHIVE_TIMEOUT", &s.ArchiveTimeout, 5 * time.Minute},
-		{"BINANCE_WRITE_TIMEOUT", &s.WriteTimeout, 15 * time.Second},
+		{"BINANCE_INTERACTIVE_TIMEOUT", &s.Budgets.Interactive, 10 * time.Second},
+		{"BINANCE_RANGE_TIMEOUT", &s.Budgets.Range, 90 * time.Second},
+		{"BINANCE_ARCHIVE_TIMEOUT", &s.Budgets.Archive, 5 * time.Minute},
+		{"BINANCE_CONNECT_TIMEOUT", &s.ConnectTimeout, 3 * time.Second},
+		{"BINANCE_HEADER_TIMEOUT", &s.HeaderTimeout, 5 * time.Second},
+		{"BINANCE_SYNC_TIMEOUT", &s.SyncTimeout, 10 * time.Second},
+		{"BINANCE_WS_READ_TIMEOUT", &s.WSReadTimeout, 90 * time.Second},
+		{"BINANCE_SSE_WRITE_TIMEOUT", &s.SSEWriteTimeout, 15 * time.Second},
 		{"BINANCE_KEEPALIVE", &s.KeepAlive, 15 * time.Second},
 		{"BINANCE_IDLE_GRACE", &s.IdleGrace, 30 * time.Second},
 		{"BINANCE_RECONNECT_MIN", &s.ReconnectMin, time.Second},
@@ -122,6 +135,9 @@ func Load() (Settings, error) {
 			return s, fmt.Errorf("%s 必须是正时长", item.key)
 		}
 		*item.dst = value
+	}
+	if s.Budgets.Range < s.Budgets.Interactive || s.Budgets.Archive < s.Budgets.Range {
+		return s, fmt.Errorf("预算必须满足 交互 ≤ 范围 ≤ 归档")
 	}
 	for _, item := range []struct {
 		key      string

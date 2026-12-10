@@ -1,4 +1,4 @@
-// Package server 提供 V1 行情 REST、SSE 与历史成交 NDJSON，所有流共用 Hub。
+// Package server 提供 v2 行情 REST、SSE 与历史成交 NDJSON，所有流共用 Hub。
 // 同一 Binance 源下的现货（spot）与 USDT-M 永续（perp）是两个市场：
 // 品种 ID 前缀（binance:spot: / binance:perp:）是唯一身份来源，
 // 查询参数 market 只在没有品种 ID 可用的端点（如单 symbol 流）上使用。
@@ -6,8 +6,6 @@ package server
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,12 +18,14 @@ import (
 	"time"
 
 	"binanceconnector/internal/binance"
+	"binanceconnector/internal/budget"
 	"binanceconnector/internal/config"
 	"binanceconnector/internal/model"
+	"binanceconnector/internal/protocol"
 	"binanceconnector/internal/stream"
 )
 
-const prefix = "/api/v2/market-data"
+const prefix = "/api/" + protocol.Version + "/market-data"
 
 // Server 持有依赖与路由；关闭流资源与 HTTP 监听分别由 main 编排。
 type Server struct {
@@ -57,10 +57,10 @@ func New(c *binance.Client, s config.Settings) *Server {
 	mux.HandleFunc("GET "+prefix+"/sources/binance/funding", server.funding)
 	mux.HandleFunc("GET "+prefix+"/sources/binance/open-interest", server.openInterest)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		failure(w, "NOT_FOUND", "接口不存在或请求方法不匹配", 404, 0)
+		failure(w, protocol.NotFound, "接口不存在或请求方法不匹配")
 	})
-	// 失败日志在最外层，CORS 拒绝与兜底 404 都经过它。
-	server.handler = failureLogger(server.cors(mux))
+	// 预算是唯一时钟，包在日志外层；CORS 拒绝与兜底 404 同样受预算与日志覆盖。
+	server.handler = server.budget(failureLogger(server.cors(mux)))
 	return server
 }
 
@@ -70,19 +70,57 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.handler.S
 // Close 释放共享订阅及上游连接。
 func (s *Server) Close() { s.Hub.Close(); s.Client.Close() }
 
+// budget 为一次请求发放唯一的时间预算。流式端点不设截止时间：
+// 它们的生命周期由连接本身决定，不是一次请求的耗时。
+func (s *Server) budget(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		class, ok := requestClass(r.URL.Path)
+		if !ok {
+			next.ServeHTTP(w, r)
+			return
+		}
+		limit := s.Settings.Budgets.For(class)
+		// 调用方只能缩小预算，不能放大，避免把上游压力转嫁给服务端。
+		if raw := r.Header.Get(budget.Header); raw != "" {
+			if ms, err := strconv.Atoi(raw); err == nil && ms > 0 {
+				if declared := time.Duration(ms) * time.Millisecond; declared < limit {
+					limit = declared
+				}
+			}
+		}
+		ctx, _, cancel := budget.Start(r.Context(), limit)
+		defer cancel()
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+// requestClass 把路由映射到预算档位；流式端点返回 false 表示不设总 deadline。
+func requestClass(path string) (budget.Class, bool) {
+	switch {
+	case strings.HasSuffix(path, "/stream"), strings.HasSuffix(path, "/quotes"):
+		return "", false
+	case strings.HasSuffix(path, "/trades/archive"):
+		return budget.Archive, true
+	case strings.HasSuffix(path, "/trades/range"), strings.HasSuffix(path, "/footprint/range"):
+		return budget.Range, true
+	default:
+		return budget.Interactive, true
+	}
+}
+
 // cors 放行本机页面与显式配置的外部来源，并在 PNA 预检上补充允许头。
 func (s *Server) cors(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
 		if origin != "" {
 			if !s.allowedOrigin(origin) {
-				failure(w, "ACCESS_DENIED", "来源未放行，请通过 BINANCE_ALLOWED_ORIGINS 配置", 403, 0)
+				failure(w, protocol.AccessDenied, "来源未放行，请通过 BINANCE_ALLOWED_ORIGINS 配置")
 				return
 			}
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Add("Vary", "Origin")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Last-Event-ID")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Last-Event-ID, "+budget.Header)
 			w.Header().Set("Access-Control-Expose-Headers", "Retry-After")
 			// Chrome 对公开页面访问本机的请求会先发 PNA 预检，缺少该头会被拦截。
 			if r.Header.Get("Access-Control-Request-Private-Network") == "true" {
@@ -117,59 +155,29 @@ func (s *Server) allowedOrigin(origin string) bool {
 	return false
 }
 
-// requestID 为 envelope 生成追踪 ID，不接受客户端任意反射值。
-func requestID() string {
-	b := make([]byte, 8)
-	if _, err := rand.Read(b); err != nil {
-		return strconv.FormatInt(time.Now().UnixNano(), 10)
-	}
-	return hex.EncodeToString(b)
+// success 写出 v2 成功 envelope。
+func success(w http.ResponseWriter, data any) { protocol.WriteSuccess(w, data) }
+
+// failure 按错误码目录写出失败 envelope；状态码与 Retry-After 不再由调用方决定。
+func failure(w http.ResponseWriter, code protocol.Code, message string) {
+	protocol.WriteError(w, protocol.New(code, message))
 }
 
-// success 发送 V1 成功 envelope。
-func success(w http.ResponseWriter, data any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	_ = json.NewEncoder(w).Encode(map[string]any{"data": data, "requestId": requestID()})
-}
-
-// failure 发送确定的错误码与可选 Retry-After。
-func failure(w http.ResponseWriter, code, message string, status int, delay time.Duration) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	if delay > 0 {
-		w.Header().Set("Retry-After", strconv.FormatInt(int64(delay.Seconds()+0.999), 10))
-	}
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"code": code, "message": message}, "requestId": requestID()})
-}
-
-// upstream 保留限频及地区错误语义；不自动把认证错误改成行情为空。
+// upstream 保留协议错误语义；取消的请求不写响应，超时统一映射为 TIMEOUT。
 func upstream(w http.ResponseWriter, err error) {
-	var remote *binance.Error
-	if errors.As(err, &remote) {
-		status := 502
-		if remote.Code == "RATE_LIMITED" {
-			status = 429
-		}
-		if remote.Code == "ACCESS_DENIED" {
-			status = 403
-		}
-		if remote.Code == "INVALID_REQUEST" {
-			status = 400
-		}
-		if remote.Code == "RESOURCE_EXHAUSTED" {
-			status = 422
-		}
-		if remote.Status == 404 {
-			status = 404
-		}
-		failure(w, remote.Code, remote.Message, status, remote.RetryAfter)
+	var perr *protocol.Error
+	if errors.As(err, &perr) {
+		protocol.WriteError(w, perr)
+		return
+	}
+	if errors.Is(err, context.Canceled) {
 		return
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
-		failure(w, "TIMEOUT", err.Error(), 504, 0)
+		failure(w, protocol.Timeout, "请求超出预算")
 		return
 	}
-	failure(w, "UPSTREAM_UNAVAILABLE", err.Error(), 502, 0)
+	failure(w, protocol.UpstreamUnavailable, err.Error())
 }
 
 // decode 拒绝超大、未知字段或拼接多个 JSON 的请求。
@@ -178,18 +186,18 @@ func decode(w http.ResponseWriter, r *http.Request, dst any) bool {
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(dst); err != nil {
-		failure(w, "INVALID_REQUEST", err.Error(), 400, 0)
+		failure(w, protocol.InvalidRequest, err.Error())
 		return false
 	}
 	var extra any
 	if err := decoder.Decode(&extra); err != io.EOF {
-		failure(w, "INVALID_REQUEST", "请求只能包含一个 JSON", 400, 0)
+		failure(w, protocol.InvalidRequest, "请求只能包含一个 JSON")
 		return false
 	}
 	return true
 }
 
-// instrumentInput 只接受 V1 的路由引用，不在 API 中保存用户图表状态。
+// instrumentInput 只接受 v2 的路由引用，不在 API 中保存用户图表状态。
 type instrumentInput struct {
 	ID          string         `json:"id"`
 	Symbol      string         `json:"symbol"`
@@ -197,11 +205,14 @@ type instrumentInput struct {
 	ProviderRef map[string]any `json:"providerRef,omitempty"`
 }
 
-// resolveInstrument 校验来源、市场与稳定 ID，防止跨市场混用成交与背景 K 线。
+// resolveInstrument 校验来源、交易所、市场与稳定 ID，防止跨市场混用成交与背景 K 线。
 // 市场只由 ID 前缀决定；providerRef 若出现必须与 ID 一致，而不是另立一套真相。
 func resolveInstrument(source string, instrument instrumentInput) (market, symbol string, err error) {
 	if source != model.SourceID {
 		return "", "", fmt.Errorf("sourceId 必须为 binance")
+	}
+	if instrument.Exchange != "" && !strings.EqualFold(instrument.Exchange, "BINANCE") {
+		return "", "", fmt.Errorf("instrument.exchange 必须为 BINANCE")
 	}
 	market, symbol, ok := model.SymbolFromInstrumentID(instrument.ID)
 	if !ok {
@@ -241,7 +252,7 @@ func (s *Server) probe(w http.ResponseWriter, r *http.Request) {
 	if market == model.MarketPerp {
 		capabilities = model.PerpCapabilities()
 	}
-	success(w, map[string]any{"protocolVersion": "2", "status": status, "checkedAt": time.Now().UnixMilli(), "latencyMs": time.Since(started).Milliseconds(), "message": message, "market": market, "marketModels": []any{model.MarketModel(market)}, "capabilities": capabilities})
+	success(w, map[string]any{"protocolVersion": protocol.Version, "status": status, "checkedAt": time.Now().UnixMilli(), "latencyMs": time.Since(started).Milliseconds(), "message": message, "market": market, "marketModels": []any{model.MarketModel(market)}, "capabilities": capabilities})
 }
 
 // search 搜索品种目录；market 为空时合并全部市场，显式声明时只搜该市场。
@@ -260,14 +271,14 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.SourceID != model.SourceID || body.Limit < 1 || body.Limit > 100 || len(body.Keyword) > 128 {
-		failure(w, "INVALID_REQUEST", "sourceId/market/limit/keyword 无效", 400, 0)
+		failure(w, protocol.InvalidRequest, "sourceId/market/limit/keyword 无效")
 		return
 	}
 	// 空 market 表示不限市场，按声明顺序逐个查询后合并。
 	markets := model.Markets()
 	if body.Market != "" {
 		if !model.ValidMarket(body.Market) {
-			failure(w, "INVALID_REQUEST", "sourceId/market/limit/keyword 无效", 400, 0)
+			failure(w, protocol.InvalidRequest, "sourceId/market/limit/keyword 无效")
 			return
 		}
 		markets = []string{body.Market}
@@ -322,19 +333,19 @@ func (s *Server) bars(w http.ResponseWriter, r *http.Request) {
 	}
 	market, symbol, err := resolveInstrument(body.SourceID, body.Instrument)
 	if err != nil {
-		failure(w, "INVALID_REQUEST", err.Error(), 400, 0)
+		failure(w, protocol.InvalidRequest, err.Error())
 		return
 	}
 	if _, ok := model.Periods[body.Period]; !ok {
-		failure(w, "UNSUPPORTED_CAPABILITY", "不支持该周期", 400, 0)
+		failure(w, protocol.UnsupportedCapability, "不支持该周期")
 		return
 	}
 	if body.Limit < 1 || body.Limit > 1000 || (body.Before != nil && *body.Before <= 0) {
-		failure(w, "INVALID_REQUEST", "limit 必须为 1–1000，beforeTimestamp 必须为正毫秒", 400, 0)
+		failure(w, protocol.InvalidRequest, "limit 必须为 1–1000，beforeTimestamp 必须为正毫秒")
 		return
 	}
 	if (body.Adjustment != "" && body.Adjustment != "none") || (body.Aggregation != "" && body.Aggregation != "original") {
-		failure(w, "UNSUPPORTED_CAPABILITY", "仅支持 none / original", 400, 0)
+		failure(w, protocol.UnsupportedCapability, "仅支持 none / original")
 		return
 	}
 	items, err := s.Client.Bars(r.Context(), market, symbol, body.Period, body.Limit, body.Before)
@@ -365,35 +376,35 @@ func (s *Server) trades(w http.ResponseWriter, r *http.Request) {
 	}
 	market, symbol, err := resolveInstrument(body.SourceID, body.Instrument)
 	if err != nil {
-		failure(w, "INVALID_REQUEST", err.Error(), 400, 0)
+		failure(w, protocol.InvalidRequest, err.Error())
 		return
 	}
 	if body.Kind == "" {
 		body.Kind = "raw"
 	}
 	if (body.Kind != "raw" && body.Kind != "aggregated") || body.Limit < 1 || body.Limit > 1000 {
-		failure(w, "INVALID_REQUEST", "kind 为 raw/aggregated，limit 为 1–1000", 400, 0)
+		failure(w, protocol.InvalidRequest, "kind 为 raw/aggregated，limit 为 1–1000")
 		return
 	}
 	var from *int64
 	if body.FromID != nil {
 		value, err := strconv.ParseInt(*body.FromID, 10, 64)
 		if err != nil || value < 0 {
-			failure(w, "INVALID_REQUEST", "fromId 必须为非负整数字符串", 400, 0)
+			failure(w, protocol.InvalidRequest, "fromId 必须为非负整数字符串")
 			return
 		}
 		from = &value
 	}
 	if (body.Start != nil && *body.Start <= 0) || (body.End != nil && *body.End <= 0) || (body.Start != nil && body.End != nil && *body.End < *body.Start) {
-		failure(w, "INVALID_REQUEST", "时间范围无效", 400, 0)
+		failure(w, protocol.InvalidRequest, "时间范围无效")
 		return
 	}
 	if body.Kind == "raw" && (body.Start != nil || body.End != nil) {
-		failure(w, "UNSUPPORTED_CAPABILITY", "raw 使用 fromId 分页；按日期读取请使用 archive", 400, 0)
+		failure(w, protocol.UnsupportedCapability, "raw 使用 fromId 分页；按日期读取请使用 archive")
 		return
 	}
 	if from != nil && (body.Start != nil || body.End != nil) {
-		failure(w, "INVALID_REQUEST", "fromId 与时间范围不能混用", 400, 0)
+		failure(w, protocol.InvalidRequest, "fromId 与时间范围不能混用")
 		return
 	}
 	var items []model.Trade
@@ -431,7 +442,7 @@ func queryMarket(w http.ResponseWriter, r *http.Request) (string, bool) {
 		return model.MarketSpot, true
 	}
 	if !model.ValidMarket(market) {
-		failure(w, "INVALID_REQUEST", "未知市场: "+market, 400, 0)
+		failure(w, protocol.InvalidRequest, "未知市场: "+market)
 		return "", false
 	}
 	return market, true
@@ -450,11 +461,11 @@ func (s *Server) tradeRange(w http.ResponseWriter, r *http.Request) {
 	}
 	market, symbol, err := resolveInstrument(body.SourceID, body.Instrument)
 	if err != nil {
-		failure(w, "INVALID_REQUEST", err.Error(), 400, 0)
+		failure(w, protocol.InvalidRequest, err.Error())
 		return
 	}
 	if body.From <= 0 || body.To <= body.From || body.To > time.Now().UnixMilli() || body.To-body.From > 7*24*time.Hour.Milliseconds() {
-		failure(w, "INVALID_REQUEST", "成交时间范围必须为已发生的左闭右开区间，最多七天", 400, 0)
+		failure(w, protocol.InvalidRequest, "成交时间范围必须为已发生的左闭右开区间，最多七天")
 		return
 	}
 	items, err := s.Client.TradeRange(r.Context(), market, symbol, body.From, body.To)
@@ -479,7 +490,7 @@ func (s *Server) footprintRange(w http.ResponseWriter, r *http.Request) {
 	}
 	market, symbol, err := resolveInstrument(body.SourceID, body.Instrument)
 	if err != nil {
-		failure(w, "INVALID_REQUEST", err.Error(), 400, 0)
+		failure(w, protocol.InvalidRequest, err.Error())
 		return
 	}
 	series, err := s.Client.Footprint(r.Context(), market, symbol, body.Ranges, body.RowSize)
@@ -494,7 +505,7 @@ func (s *Server) footprintRange(w http.ResponseWriter, r *http.Request) {
 func querySymbol(w http.ResponseWriter, r *http.Request) (string, bool) {
 	symbol, err := model.Symbol(r.URL.Query().Get("symbol"))
 	if err != nil {
-		failure(w, "INVALID_REQUEST", err.Error(), 400, 0)
+		failure(w, protocol.InvalidRequest, err.Error())
 		return "", false
 	}
 	return symbol, true
@@ -520,14 +531,14 @@ func queryInstruments(w http.ResponseWriter, r *http.Request) ([]marketSymbol, b
 		}
 		market, symbol, ok := model.SymbolFromInstrumentID(id)
 		if !ok {
-			failure(w, "INVALID_REQUEST", "无效的 instrumentId: "+id, 400, 0)
+			failure(w, protocol.InvalidRequest, "无效的 instrumentId: "+id)
 			return nil, false
 		}
 		seen[id] = struct{}{}
 		out = append(out, marketSymbol{Market: market, Symbol: symbol})
 	}
 	if len(out) == 0 {
-		failure(w, "INVALID_REQUEST", "instruments 不能为空", 400, 0)
+		failure(w, protocol.InvalidRequest, "instruments 不能为空")
 		return nil, false
 	}
 	return out, true
@@ -547,7 +558,7 @@ func (s *Server) depth(w http.ResponseWriter, r *http.Request) {
 	if raw := r.URL.Query().Get("limit"); raw != "" {
 		n, err := strconv.Atoi(raw)
 		if err != nil || n < 1 || n > 5000 {
-			failure(w, "INVALID_REQUEST", "limit 为 1–5000", 400, 0)
+			failure(w, protocol.InvalidRequest, "limit 为 1–5000")
 			return
 		}
 		limit = n
@@ -565,7 +576,7 @@ func (s *Server) depth(w http.ResponseWriter, r *http.Request) {
 	success(w, book.Snapshot())
 }
 
-// liveBars 复用当前图表 V1 实时 K 线 URL 与帧类型。
+// liveBars 复用当前图表 v2 实时 K 线 URL 与帧类型。
 func (s *Server) liveBars(w http.ResponseWriter, r *http.Request) {
 	instruments, ok := queryInstruments(w, r)
 	if !ok {
@@ -573,11 +584,11 @@ func (s *Server) liveBars(w http.ResponseWriter, r *http.Request) {
 	}
 	period := r.URL.Query().Get("period")
 	if _, ok := model.Periods[period]; !ok {
-		failure(w, "UNSUPPORTED_CAPABILITY", "不支持该周期", 400, 0)
+		failure(w, protocol.UnsupportedCapability, "不支持该周期")
 		return
 	}
 	if a := r.URL.Query().Get("aggregation"); a != "" && a != "original" {
-		failure(w, "UNSUPPORTED_CAPABILITY", "仅支持 original", 400, 0)
+		failure(w, protocol.UnsupportedCapability, "仅支持 original")
 		return
 	}
 	keys := make([]stream.Key, len(instruments))
@@ -602,7 +613,7 @@ func (s *Server) liveTrades(w http.ResponseWriter, r *http.Request) {
 	if kind == "aggregated" {
 		keyKind = "aggTrades"
 	} else if kind != "" && kind != "raw" {
-		failure(w, "INVALID_REQUEST", "kind 为 raw/aggregated", 400, 0)
+		failure(w, protocol.InvalidRequest, "kind 为 raw/aggregated")
 		return
 	}
 	s.sse(w, r, []stream.Key{{Market: market, Kind: keyKind, Symbol: symbol}}, nil, false, 0)
@@ -628,7 +639,7 @@ type entryMapper func(stream.Entry) (stream.Entry, bool)
 // 单流连接沿用 Last-Event-ID 续传；多流连接的游标无法用单个 ID 表达，改为重新快照。
 func (s *Server) sse(w http.ResponseWriter, r *http.Request, keys []stream.Key, mapper entryMapper, live bool, snapshotSize int) {
 	if _, ok := w.(http.Flusher); !ok {
-		failure(w, "UNSUPPORTED_CAPABILITY", "HTTP Transport 不支持流式响应", 500, 0)
+		failure(w, protocol.UnsupportedCapability, "HTTP Transport 不支持流式响应")
 		return
 	}
 	subs := make([]*stream.Subscription, 0, len(keys))
@@ -644,7 +655,7 @@ func (s *Server) sse(w http.ResponseWriter, r *http.Request, keys []stream.Key, 
 	for _, key := range keys {
 		sub, err := s.Hub.Subscribe(key, lastID)
 		if err != nil {
-			failure(w, "RESOURCE_EXHAUSTED", err.Error(), 503, 0)
+			failure(w, protocol.StreamCapacity, err.Error())
 			return
 		}
 		subs = append(subs, sub)
@@ -662,7 +673,7 @@ func (s *Server) sse(w http.ResponseWriter, r *http.Request, keys []stream.Key, 
 			}
 			entry = mapped
 		}
-		_ = control.SetWriteDeadline(time.Now().Add(s.Settings.WriteTimeout))
+		_ = control.SetWriteDeadline(time.Now().Add(s.Settings.SSEWriteTimeout))
 		data := entry.Data
 		if live {
 			data = stampFrame(data, seq)
@@ -677,7 +688,7 @@ func (s *Server) sse(w http.ResponseWriter, r *http.Request, keys []stream.Key, 
 		}
 		return control.Flush()
 	}
-	_ = control.SetWriteDeadline(time.Now().Add(s.Settings.WriteTimeout))
+	_ = control.SetWriteDeadline(time.Now().Add(s.Settings.SSEWriteTimeout))
 	if err := writeHello(w, control, live, keys, snapshotSize, &seq); err != nil {
 		return
 	}
@@ -711,7 +722,7 @@ func (s *Server) sse(w http.ResponseWriter, r *http.Request, keys []stream.Key, 
 				return
 			}
 		case <-timer.C:
-			_ = control.SetWriteDeadline(time.Now().Add(s.Settings.WriteTimeout))
+			_ = control.SetWriteDeadline(time.Now().Add(s.Settings.SSEWriteTimeout))
 			payload := ": keepalive\n\n"
 			if live {
 				payload = fmt.Sprintf("data: {\"type\":\"ping\",\"seq\":%d,\"ts\":%d}\n\n", seq, time.Now().UnixMilli())
@@ -727,7 +738,7 @@ func (s *Server) sse(w http.ResponseWriter, r *http.Request, keys []stream.Key, 
 	}
 }
 
-// writeHello 只在 V1.1 流端点写连接级 hello；交易与盘口流保持原协议。
+// writeHello 只在 v2 流端点写连接级 hello；交易与盘口流保持原协议。
 func writeHello(
 	w io.Writer,
 	control *http.ResponseController,
@@ -792,7 +803,7 @@ func (s *Server) archive(w http.ResponseWriter, r *http.Request) {
 	date := r.URL.Query().Get("date")
 	day, err := time.Parse("2006-01-02", date)
 	if err != nil || !day.Before(time.Now().UTC().Truncate(24*time.Hour)) {
-		failure(w, "INVALID_REQUEST", "date 必须是 UTC 已结束日期 YYYY-MM-DD", 400, 0)
+		failure(w, protocol.InvalidRequest, "date 必须是 UTC 已结束日期 YYYY-MM-DD")
 		return
 	}
 	filename, err := s.Client.Archive(r.Context(), market, symbol, date)
@@ -806,7 +817,7 @@ func (s *Server) archive(w http.ResponseWriter, r *http.Request) {
 	encoder := json.NewEncoder(w)
 	count := 0
 	write := func(value any) error {
-		_ = control.SetWriteDeadline(time.Now().Add(s.Settings.WriteTimeout))
+		_ = control.SetWriteDeadline(time.Now().Add(s.Settings.SSEWriteTimeout))
 		return encoder.Encode(value)
 	}
 	if err := write(map[string]any{"type": "begin", "sourceId": model.SourceID, "market": market, "symbol": symbol, "date": date, "kind": "aggregated", "volumeUnit": "baseAsset"}); err != nil {
@@ -823,7 +834,12 @@ func (s *Server) archive(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err != nil {
-		_ = write(map[string]any{"type": "error", "complete": false, "code": "ARCHIVE_READ_FAILED", "message": err.Error()})
+		code := protocol.ArchiveUnavailable
+		var perr *protocol.Error
+		if errors.As(err, &perr) {
+			code = perr.Code
+		}
+		_ = write(map[string]any{"type": "error", "complete": false, "code": string(code), "message": err.Error()})
 		_ = control.Flush()
 		return
 	}
@@ -838,7 +854,7 @@ func (s *Server) funding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if market != model.MarketPerp {
-		failure(w, "UNSUPPORTED_CAPABILITY", "资金费率只存在于永续市场", 400, 0)
+		failure(w, protocol.UnsupportedCapability, "资金费率只存在于永续市场")
 		return
 	}
 	symbol, ok := querySymbol(w, r)
@@ -849,7 +865,7 @@ func (s *Server) funding(w http.ResponseWriter, r *http.Request) {
 	if raw := r.URL.Query().Get("limit"); raw != "" {
 		n, err := strconv.Atoi(raw)
 		if err != nil || n < 1 || n > 1000 {
-			failure(w, "INVALID_REQUEST", "limit 为 1–1000", 400, 0)
+			failure(w, protocol.InvalidRequest, "limit 为 1–1000")
 			return
 		}
 		limit = n
@@ -874,7 +890,7 @@ func (s *Server) openInterest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if market != model.MarketPerp {
-		failure(w, "UNSUPPORTED_CAPABILITY", "未平仓量只存在于永续市场", 400, 0)
+		failure(w, protocol.UnsupportedCapability, "未平仓量只存在于永续市场")
 		return
 	}
 	symbol, ok := querySymbol(w, r)

@@ -1,5 +1,6 @@
 // 本文件实现失败请求日志中间件：把状态码 >= 400 的响应收敛成一条 WARN，
-// 让桌面端只看到「行情失败」时，服务端仍能取出方法、路径、错误码与上游消息。
+// 让桌面端只看到「行情失败」时，服务端仍能取出方法、路径、错误码、可重试性、
+// 重试次数与耗时。成功响应不落日志。
 package server
 
 import (
@@ -7,31 +8,53 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"time"
+
+	"binanceconnector/internal/budget"
 )
 
-// failureLogBodyLimit 限制捕获的响应体长度；failure() 的错误信封远小于该上限。
+// failureLogBodyLimit 限制捕获的响应体长度；错误信封远小于该上限。
 const failureLogBodyLimit = 1 << 10
 
-// failureLogger 在最外层记录失败请求，状态码 < 400 的响应不落日志。
-// 包装必须保留下游的 Flush 与 Unwrap，否则 SSE 流的 Flusher 断言与写超时会失效。
+// failureLogger 记录失败请求；必须挂在预算中间件内部，才能读到本次请求的重试次数。
+// 包装保留 Flush 与 Unwrap，SSE 断言与写超时不受影响。
 func failureLogger(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		recorder := &failureRecorder{ResponseWriter: w}
+		started := time.Now()
 		next.ServeHTTP(recorder, r)
 		if !recorder.wrote || recorder.status < http.StatusBadRequest {
 			return
 		}
-		// failure() 的错误体固定是 {"error":{"code":..,"message":..},"requestId":..}，
-		// 因此只按这一种结构读取，不对其他形状做猜测。
+		// 错误信封形状由 protocol 唯一决定；这里只读取，不猜测其他结构。
 		var envelope struct {
-			Error struct {
-				Code    string `json:"code"`
-				Message string `json:"message"`
+			Error *struct {
+				Code      string `json:"code"`
+				Message   string `json:"message"`
+				Retryable bool   `json:"retryable"`
 			} `json:"error"`
+			RequestID string `json:"requestId"`
 		}
 		_ = json.Unmarshal(recorder.body.Bytes(), &envelope)
-		// 与仓库其余日志同走 slog：一次失败一条 WARN，字段保持 key=value 便于按 code/status 过滤。
-		slog.Warn("请求失败", "method", r.Method, "path", r.URL.Path, "code", envelope.Error.Code, "status", recorder.status, "message", envelope.Error.Message)
+		code, message, retryable, requestID := "", "", false, envelope.RequestID
+		if envelope.Error != nil {
+			code, message, retryable = envelope.Error.Code, envelope.Error.Message, envelope.Error.Retryable
+		}
+		retries := 0
+		if scope := budget.FromContext(r.Context()); scope != nil {
+			retries = scope.Retries()
+		}
+		slog.Warn("请求失败",
+			"method", r.Method,
+			"path", r.URL.Path,
+			"code", code,
+			"status", recorder.status,
+			"retryable", retryable,
+			"retries", retries,
+			"durationMs", time.Since(started).Milliseconds(),
+			"requestId", requestID,
+			"message", message,
+		)
 	})
 }
 

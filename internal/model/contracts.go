@@ -1,4 +1,4 @@
-// 本文件是「交易所合约 → V1 会话与品种类别」的唯一映射处。
+// 本文件是「交易所合约 → v2 会话与品种类别」的唯一映射处。
 // 目录、能力清单与搜索都从这里取判断，避免各层各写一套 contractType 判等。
 package model
 
@@ -8,7 +8,7 @@ const (
 	ContractTradFiPerpetual = "TRADIFI_PERPETUAL"
 )
 
-// V1 品种类别，取值与前端 InstrumentType 一致。
+// v2 品种类别，取值与前端 InstrumentType 一致。
 const (
 	InstrumentTypeCrypto = "crypto"
 	InstrumentTypeStock  = "stock"
