@@ -7,7 +7,7 @@ Binance 行情 Connector，为 KlineChartQuant 提供现货与 USDT-M 永续的 
 - 语言：Go 1.24（单 module）
 - 默认监听：`127.0.0.1:8091`
 - 市场：`spot`（现货）与 `perp`（USDⓈ-M 永续，含加密永续与 TradFi 永续；COIN-M 与季度合约未实现）
-- 协议：`/api/v1/market-data`（V1 风格 envelope），另有 `/health`
+- 协议：`/api/v2/market-data`（v2 envelope），另有 `/health`
 
 ## 品种标识
 
@@ -60,8 +60,23 @@ $env:BINANCE_LIVE_TEST='1'; go test ./internal/binance -run '^TestLive' -v
 | `BINANCE_API_KEY` | 空 | 仅现货 `historicalTrades` 可能用到 |
 | `BINANCE_ALLOWED_ORIGINS` | 空 | loopback 之外额外放行的浏览器来源，逗号分隔（如 `https://363045841.github.io`） |
 | `BINANCE_PROXY` | `HTTP(S)_PROXY` → `http://127.0.0.1:6666` | HTTP 与 WS 共用；设为 `direct` 表示直连 |
-| `BINANCE_HTTP_TIMEOUT` | `20s` | REST 超时 |
-| `BINANCE_ARCHIVE_TIMEOUT` | `5m` | 归档下载超时 |
+| `BINANCE_INTERACTIVE_TIMEOUT` | `10s` | 交互请求预算（K 线、成交页、盘口、探针） |
+| `BINANCE_RANGE_TIMEOUT` | `90s` | 范围请求预算（`trades/range`、`footprint/range`） |
+| `BINANCE_ARCHIVE_TIMEOUT` | `5m` | 归档请求预算（下载与读取） |
+| `BINANCE_CONNECT_TIMEOUT` | `3s` | 拨号、TLS 与 WS 握手守卫 |
+| `BINANCE_HEADER_TIMEOUT` | `5s` | 上游响应头守卫；同时作为本地请求读取超时 |
+| `BINANCE_SYNC_TIMEOUT` | `10s` | 盘口首个增量的同步上限 |
+| `BINANCE_WS_READ_TIMEOUT` | `90s` | 上游 WS 读空闲上限 |
+| `BINANCE_SSE_WRITE_TIMEOUT` | `15s` | SSE 单次写截止时间 |
+| `BINANCE_IDLE_TIMEOUT` | `60s` | HTTP keep-alive 空闲上限 |
+| `BINANCE_KEEPALIVE` | `15s` | SSE keepalive 间隔 |
+| `BINANCE_STREAM_BUFFER` | `512` | 每条流的缓冲事件数 |
+| `BINANCE_REPLAY_SIZE` | `2048` | SSE/订阅回放窗口 |
+| `BINANCE_MAX_STREAMS` | `64` | 并发上游订阅上限 |
+| `BINANCE_DEPTH_SNAPSHOT_LIMIT` | `1000` | 盘口快照默认档位 |
+| `BINANCE_IDLE_GRACE` | `30s` | 空订阅回收等待 |
+| `BINANCE_RECONNECT_MIN` | `1s` | WS 重连最小退避 |
+| `BINANCE_RECONNECT_MAX` | `30s` | WS 重连最大退避 |
 | `BINANCE_WEIGHT_PER_MINUTE` | `1200` | 现货出口请求权重预算 |
 | `BINANCE_PERP_WEIGHT_PER_MINUTE` | `2400` | 永续出口请求权重预算（交易所按市场分 IP 计权重） |
 | `BINANCE_LIMIT_STATE` | `<BINANCE_CACHE_DIR 的上级>/rate-limit.json` | 权重窗口与 429 冷却的持久化文件；空串表示只保存在内存 |
@@ -71,25 +86,35 @@ $env:BINANCE_LIVE_TEST='1'; go test ./internal/binance -run '^TestLive' -v
 **代理说明**：`data-api.binance.vision` 通常可直连；`api.binance.com`（`historicalTrades`）
 在部分网络需要代理。默认走 `127.0.0.1:6666`，如需直连设 `BINANCE_PROXY=direct`。
 
+## 预算与重试
+
+一次用户请求只有一个时钟：入口按档位（交互 / 范围 / 归档）发放预算，下游所有调用与重试都从同一份预算里扣。调用方可以用 `X-Request-Timeout-Ms` 声明更小的预算，只能缩小、不能放大。
+
+重试只发生在「连接器 → Binance」这一跳，且只针对连接建立或复用失败：最多一次、全抖动，并同时受请求预算与进程级重试令牌桶约束（约 20%，低流量最低 5 次）。超时、4xx、5xx 不重试；429 走 `Retry-After` 冷却。
+
+失败信封里的 `retryable` 表示「调用方是否可以重试这一跳」，不是「上游刚才抖了一下」。连接器已经重试过的失败一律为 `false`，避免调用方再重试造成乘数。
+
+SSE 流不设总预算：它的生命周期由连接本身决定；断线重连由客户端按退避策略负责，不属于请求重试。
+
 ## 接口
 
 | 方法 | 路径 | 用途 |
 |---|---|---|
 | GET | `/health` | 健康检查（返回 `sourceId` 与 `markets`） |
-| GET | `/api/v1/market-data/sources/binance/probe` | 上游探测与能力清单（`?market=`） |
-| POST | `/api/v1/market-data/instruments/search` | 品种搜索（`market` 缺省合并全部市场） |
-| POST | `/api/v1/market-data/bars` | 历史 K 线（UTC、exclusive 游标） |
-| POST | `/api/v1/market-data/trades` | 成交分页（`raw` / `aggregated`） |
-| POST | `/api/v1/market-data/trades/range` | 聚合成交时间范围（左闭右开，完整覆盖） |
-| POST | `/api/v1/market-data/footprint/range` | 按 bar 与价格档位聚合的足迹（前端不搬逐笔成交） |
-| GET | `/api/v1/market-data/sources/binance/depth` | 盘口 REST 基线（`?market=&symbol=`） |
-| GET | `/api/v1/market-data/sources/binance/stream` | 实时 K 线 SSE（`?instruments=`） |
-| GET | `/api/v1/market-data/sources/binance/quotes` | 报价 SSE（`?instruments=`） |
-| GET | `/api/v1/market-data/sources/binance/trades/stream` | 实时成交 SSE（`?market=&symbol=&kind=`） |
-| GET | `/api/v1/market-data/sources/binance/depth/stream` | 实时盘口 SSE（`?market=&symbol=`） |
-| GET | `/api/v1/market-data/sources/binance/trades/archive` | 历史成交 NDJSON（`?market=&symbol=&date=`） |
-| GET | `/api/v1/market-data/sources/binance/funding` | 永续资金费率（仅 `market=perp`） |
-| GET | `/api/v1/market-data/sources/binance/open-interest` | 永续未平仓量（仅 `market=perp`） |
+| GET | `/api/v2/market-data/sources/binance/probe` | 上游探测与能力清单（`?market=`） |
+| POST | `/api/v2/market-data/instruments/search` | 品种搜索（`market` 缺省合并全部市场） |
+| POST | `/api/v2/market-data/bars` | 历史 K 线（UTC、exclusive 游标） |
+| POST | `/api/v2/market-data/trades` | 成交分页（`raw` / `aggregated`） |
+| POST | `/api/v2/market-data/trades/range` | 聚合成交时间范围（左闭右开，完整覆盖） |
+| POST | `/api/v2/market-data/footprint/range` | 按 bar 与价格档位聚合的足迹（前端不搬逐笔成交） |
+| GET | `/api/v2/market-data/sources/binance/depth` | 盘口 REST 基线（`?market=&symbol=`） |
+| GET | `/api/v2/market-data/sources/binance/stream` | 实时 K 线 SSE（`?instruments=`） |
+| GET | `/api/v2/market-data/sources/binance/quotes` | 报价 SSE（`?instruments=`） |
+| GET | `/api/v2/market-data/sources/binance/trades/stream` | 实时成交 SSE（`?market=&symbol=&kind=`） |
+| GET | `/api/v2/market-data/sources/binance/depth/stream` | 实时盘口 SSE（`?market=&symbol=`） |
+| GET | `/api/v2/market-data/sources/binance/trades/archive` | 历史成交 NDJSON（`?market=&symbol=&date=`） |
+| GET | `/api/v2/market-data/sources/binance/funding` | 永续资金费率（仅 `market=perp`） |
+| GET | `/api/v2/market-data/sources/binance/open-interest` | 永续未平仓量（仅 `market=perp`） |
 
 `market` 缺省为「全部市场」：搜索结果合并 `spot` 与 `perp`，同一代码返回两条独立身份
 （`binance:spot:BTCUSDT` 与 `binance:perp:BTCUSDT`），这样不加后缀也能搜到永续；
@@ -97,7 +122,7 @@ $env:BINANCE_LIVE_TEST='1'; go test ./internal/binance -run '^TestLive' -v
 （`crypto` / `stock` / `future` / `forex`）过滤，请求本源没有的类别返回空数组。
 `/funding` 与 `/open-interest` 在现货上返回 `UNSUPPORTED_CAPABILITY`，不返回空数组。
 
-成功返回 `{"data":...,"requestId":...}`，失败返回 `{"error":{"code","message"},"requestId"}`。
+成功返回 `{"data":...,"requestId":...}`，失败返回 `{"error":{"code","message","retryable","retryAfterMs"?},"requestId"}`；`Retry-After` 响应头只在 429 时出现。
 
 ## 关键语义
 
@@ -119,14 +144,16 @@ $env:BINANCE_LIVE_TEST='1'; go test ./internal/binance -run '^TestLive' -v
 
 ```
 cmd/binance-connector/   — 启动入口
-internal/config/         — 配置读取与校验（含代理）
-internal/model/          — V1 契约（Bar/Trade/Level/Frame/Instrument）
+internal/config/         — 配置读取与校验（含代理与预算档位）
+internal/protocol/       — v2 契约：版本、错误码目录、信封
+internal/budget/         — 请求预算与进程级重试令牌桶
+internal/model/          — v2 契约（Bar/Trade/Level/Frame/Instrument）
 internal/binance/        — REST、WebSocket、盘口、归档、限流
 internal/stream/         — 共享订阅 Hub（回放、背压、空闲回收）
 internal/server/         — HTTP/SSE/NDJSON 路由与 envelope
 ```
 
-## 未完成（后续工作）
+## 已知限制
 
 - **COIN-M 与季度合约**：只实现 USDⓈ-M 永续，其中加密永续（`PERPETUAL`）与 TradFi 永续
   （`TRADIFI_PERPETUAL`：股票、商品、外汇、Pre-IPO）都进目录。TradFi 永续实测 24×7 连续成交，
@@ -135,7 +162,6 @@ internal/server/         — HTTP/SSE/NDJSON 路由与 envelope
   需签名，故 `raw` 不支持按 ID 回补；如需深历史请用 `aggregated` 或归档。
 - **按 ID 深历史（现货）**：`historicalTrades` 依赖 `api.binance.com`，本网络需代理；无代理时
   深度回补以归档为主。
-- **前端接入**：`packages/core` 已提供统一 `trades` Provider 能力与 Footprint 指标 Layer。
 - **多交易所**：Bybit / OKX 未实现。
 - **鉴权与部署**：仅允许本机浏览器来源；远程部署需自行配置反向代理与 CORS。
 
@@ -144,7 +170,7 @@ internal/server/         — HTTP/SSE/NDJSON 路由与 envelope
 
 ## Footprint 数据
 
-前端选择足迹图后调用 `POST /api/v1/market-data/footprint/range`，请求携带图表按 bar 边界
+前端选择足迹图后调用 `POST /api/v2/market-data/footprint/range`，请求携带图表按 bar 边界
 切好的 `ranges` 与价格档位宽度 `rowSize`。Connector 扫描一次成交，按「bar × 价格档位 ×
 主动方向」累计成交量与成交额，返回每个档位的 `bid/ask` 与 `bidTurnover/askTurnover`；
 前端不再接收逐笔成交。

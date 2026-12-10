@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"binanceconnector/internal/model"
+	"binanceconnector/internal/protocol"
 )
 
 const maxArchiveBytes int64 = 1 << 30
@@ -60,13 +61,13 @@ func archiveLayoutFor(market string) (archiveLayout, error) {
 func (c *Client) Archive(ctx context.Context, market, symbol, date string) (string, error) {
 	day, err := time.Parse("2006-01-02", date)
 	if err != nil || !day.Before(time.Now().UTC().Truncate(24*time.Hour)) {
-		return "", fmt.Errorf("归档 date 必须是 UTC 已结束日期 YYYY-MM-DD")
+		return "", protocol.New(protocol.InvalidRequest, "归档 date 必须是 UTC 已结束日期 YYYY-MM-DD")
 	}
 	if _, err := archiveLayoutFor(market); err != nil {
-		return "", err
+		return "", protocol.New(protocol.InvalidRequest, err.Error())
 	}
 	if _, err := model.Symbol(symbol); err != nil {
-		return "", err
+		return "", protocol.New(protocol.InvalidRequest, err.Error())
 	}
 	// data.binance.vision 的现货/永续日归档都不带市场前缀；缓存名才需要前缀区分市场。
 	remoteName := symbol + "-aggTrades-" + date + ".zip"
@@ -99,25 +100,24 @@ func (c *Client) Archive(ctx context.Context, market, symbol, date string) (stri
 	}
 }
 
-// archiveRequest 不沿用短 REST 超时，仍复用 Transport 与标准代理。
+// archiveRequest 复用统一 Transport 与标准代理；归档的时限由请求预算提供，
+// 不再给归档单独复制一个 HTTP 客户端。
 func (c *Client) archiveRequest(ctx context.Context, market, path string) (*http.Response, error) {
 	settings, ok := c.Settings.Markets[market]
 	if !ok {
-		return nil, fmt.Errorf("不支持的市场: %s", market)
+		return nil, protocol.Newf(protocol.InvalidRequest, "不支持的市场: %s", market)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(settings.Archive, "/")+path, nil)
 	if err != nil {
-		return nil, err
+		return nil, protocol.Newf(protocol.InvalidRequest, "构造归档请求失败: %v", err)
 	}
-	client := *c.HTTP
-	client.Timeout = c.Settings.ArchiveTimeout
-	resp, err := client.Do(req)
+	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, transportError(ctx, err)
 	}
 	if resp.StatusCode != http.StatusOK {
 		defer resp.Body.Close()
-		return nil, &Error{Status: resp.StatusCode, Code: "ARCHIVE_UNAVAILABLE", Message: fmt.Sprintf("历史文件尚未发布或不存在，HTTP %d", resp.StatusCode)}
+		return nil, protocol.Newf(protocol.ArchiveUnavailable, "历史文件尚未发布或不存在，HTTP %d", resp.StatusCode)
 	}
 	return resp, nil
 }
@@ -141,11 +141,11 @@ func (c *Client) downloadArchive(ctx context.Context, market, symbol, remoteName
 	}
 	fields := strings.Fields(string(body))
 	if len(fields) < 1 {
-		return fmt.Errorf("空归档校验和")
+		return protocol.New(protocol.ArchiveUnavailable, "空归档校验和")
 	}
 	expected, err := hex.DecodeString(fields[0])
 	if err != nil || len(expected) != sha256.Size {
-		return fmt.Errorf("无效归档校验和")
+		return protocol.New(protocol.ArchiveUnavailable, "无效归档校验和")
 	}
 	resp, err := c.archiveRequest(ctx, market, base)
 	if err != nil {
@@ -153,7 +153,7 @@ func (c *Client) downloadArchive(ctx context.Context, market, symbol, remoteName
 	}
 	defer resp.Body.Close()
 	if resp.ContentLength > maxArchiveBytes {
-		return fmt.Errorf("归档压缩文件超过 1 GiB")
+		return protocol.New(protocol.ArchiveUnavailable, "归档压缩文件超过 1 GiB")
 	}
 	if err := os.MkdirAll(c.Settings.CacheDir, 0755); err != nil {
 		return err
@@ -167,16 +167,19 @@ func (c *Client) downloadArchive(ctx context.Context, market, symbol, remoteName
 	written, copyErr := io.Copy(io.MultiWriter(file, hash), io.LimitReader(resp.Body, maxArchiveBytes+1))
 	closeErr := file.Close()
 	if copyErr != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return copyErr
 	}
 	if closeErr != nil {
 		return closeErr
 	}
 	if written > maxArchiveBytes {
-		return fmt.Errorf("归档压缩文件超过 1 GiB")
+		return protocol.New(protocol.ArchiveUnavailable, "归档压缩文件超过 1 GiB")
 	}
 	if hex.EncodeToString(hash.Sum(nil)) != strings.ToLower(fields[0]) {
-		return fmt.Errorf("历史归档 SHA256 不匹配")
+		return protocol.New(protocol.ArchiveUnavailable, "历史归档 SHA256 不匹配")
 	}
 	z, err := zip.OpenReader(file.Name())
 	if err != nil {
@@ -198,7 +201,7 @@ func ReadArchive(ctx context.Context, filename, market, date string, emit func(m
 	}
 	defer z.Close()
 	if len(z.File) != 1 || !strings.HasSuffix(z.File[0].Name, ".csv") || z.File[0].UncompressedSize64 > uint64(maxCSVBytes) {
-		return fmt.Errorf("归档必须包含一个不超过 8 GiB 的 CSV")
+		return protocol.New(protocol.ArchiveUnavailable, "归档必须包含一个不超过 8 GiB 的 CSV")
 	}
 	file, err := z.File[0].Open()
 	if err != nil {
@@ -225,7 +228,7 @@ func ReadArchive(ctx context.Context, filename, market, date string, emit func(m
 		}
 		t, err := parseArchiveTrade(row, date, layout)
 		if err != nil {
-			return fmt.Errorf("CSV 第 %d 行: %w", line, err)
+			return protocol.Newf(protocol.ArchiveUnavailable, "CSV 第 %d 行: %v", line, err)
 		}
 		if err := emit(t); err != nil {
 			return err
@@ -238,7 +241,7 @@ func ReadArchive(ctx context.Context, filename, market, date string, emit func(m
 func ParseArchiveTrade(row []string, date string) (model.Trade, error) {
 	layout, ok := archiveLayouts[model.MarketSpot]
 	if !ok {
-		return model.Trade{}, fmt.Errorf("缺少现货归档布局")
+		return model.Trade{}, protocol.New(protocol.ArchiveUnavailable, "缺少现货归档布局")
 	}
 	return parseArchiveTrade(row, date, layout)
 }
@@ -246,7 +249,7 @@ func ParseArchiveTrade(row []string, date string) (model.Trade, error) {
 // parseArchiveTrade 按给定布局解析一行；列数与时间单位都由布局决定，不做跨市场猜测。
 func parseArchiveTrade(row []string, date string, layout archiveLayout) (model.Trade, error) {
 	if len(row) < layout.columns {
-		return model.Trade{}, fmt.Errorf("聚合成交应为 %d 列，实际 %d 列", layout.columns, len(row))
+		return model.Trade{}, protocol.Newf(protocol.ArchiveUnavailable, "聚合成交应为 %d 列，实际 %d 列", layout.columns, len(row))
 	}
 	day, parseErr := time.Parse("2006-01-02", date)
 	if parseErr != nil {
@@ -269,7 +272,7 @@ func parseArchiveTrade(row []string, date string, layout archiveLayout) (model.T
 		millis, micros = raw/1000, raw
 	}
 	if millis < day.UnixMilli() || millis >= day.Add(24*time.Hour).UnixMilli() {
-		return model.Trade{}, fmt.Errorf("成交时间不在所请求 UTC 日期内")
+		return model.Trade{}, protocol.Newf(protocol.ArchiveUnavailable, "成交时间不在所请求 UTC 日期内")
 	}
 	t, err := model.NewTrade(id, millis, row[1], row[2], "", maker, "aggregated")
 	if err != nil {

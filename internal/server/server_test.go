@@ -1,14 +1,17 @@
-// 本文件验证 V1 HTTP 契约和跨真实 HTTP/WebSocket/SSE 的成交回补行为。
+// 本文件验证 v2 HTTP 契约和跨真实 HTTP/WebSocket/SSE 的成交回补行为。
 package server
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +19,7 @@ import (
 	"binanceconnector/internal/binance"
 	"binanceconnector/internal/config"
 	"binanceconnector/internal/model"
+	"binanceconnector/internal/protocol"
 	"github.com/gorilla/websocket"
 )
 
@@ -27,11 +31,11 @@ func TestUpstreamErrorMapping(t *testing.T) {
 		status int
 		code   string
 	}{
-		{"预算超限", &binance.Error{Status: 422, Code: "RESOURCE_EXHAUSTED", Message: "成交范围超过预算"}, 422, "RESOURCE_EXHAUSTED"},
-		{"限频", &binance.Error{Status: 429, Code: "RATE_LIMITED", Message: "Too many requests"}, 429, "RATE_LIMITED"},
-		{"区域受限", &binance.Error{Status: 403, Code: "ACCESS_DENIED", Message: "restricted"}, 403, "ACCESS_DENIED"},
-		{"请求无效", &binance.Error{Status: 400, Code: "INVALID_REQUEST", Message: "bad request"}, 400, "INVALID_REQUEST"},
-		{"上游 404", &binance.Error{Status: 404, Code: "NOT_FOUND", Message: "unknown symbol"}, 404, "NOT_FOUND"},
+		{"预算超限", &protocol.Error{Code: protocol.ResourceExhausted, Message: "成交范围超过预算"}, 422, "RESOURCE_EXHAUSTED"},
+		{"限频", &protocol.Error{Code: protocol.RateLimited, Message: "Too many requests"}, 429, "RATE_LIMITED"},
+		{"区域受限", &protocol.Error{Code: protocol.AccessDenied, Message: "restricted"}, 403, "ACCESS_DENIED"},
+		{"请求无效", &protocol.Error{Code: protocol.InvalidRequest, Message: "bad request"}, 400, "INVALID_REQUEST"},
+		{"上游 404", &protocol.Error{Code: protocol.NotFound, Message: "unknown symbol"}, 404, "NOT_FOUND"},
 		{"超时", context.DeadlineExceeded, 504, "TIMEOUT"},
 		{"其它错误", errors.New("connection refused"), 502, "UPSTREAM_UNAVAILABLE"},
 	} {
@@ -77,7 +81,7 @@ func editMarket(s config.Settings, market string, edit func(*config.MarketSettin
 	return s
 }
 
-// TestValidationAndCapabilities 验证跨市场拒绝、V1 envelope 和健康检查。
+// TestValidationAndCapabilities 验证跨市场拒绝、v2 envelope 和健康检查。
 func TestValidationAndCapabilities(t *testing.T) {
 	s := editMarket(apiSettings(t), model.MarketSpot, func(m *config.MarketSettings) {
 		m.REST = "http://127.0.0.1:1"
@@ -387,4 +391,105 @@ func TestBarsLocalRateLimit(t *testing.T) {
 	if hits != 1 {
 		t.Fatalf("被拒绝的请求不应访问上游，命中 %d 次", hits)
 	}
+}
+
+// TestFailureLog 验证失败响应恰好输出一条 WARN，字段取自 failure() 的错误信封；
+// 成功请求不落日志，避免把正常请求刷成告警。
+func TestFailureLog(t *testing.T) {
+	var captured bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&captured, nil)))
+	defer slog.SetDefault(previous)
+
+	s := editMarket(apiSettings(t), model.MarketSpot, func(m *config.MarketSettings) { m.REST = "http://127.0.0.1:1" })
+	api := New(binance.New(s, nil), s)
+	defer api.Close()
+
+	for _, tc := range []struct {
+		name, method, path, body, code, message string
+	}{
+		{"兜底路由", "GET", prefix + "/no-such-endpoint", "", "NOT_FOUND", "接口不存在或请求方法不匹配"},
+		{"参数校验", "POST", prefix + "/bars", `{"sourceId":"binance","instrument":{"id":"binance:spot:BTCUSDT"},"period":"1","limit":0}`, "INVALID_REQUEST", "limit 必须为 1–1000，beforeTimestamp 必须为正毫秒"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			captured.Reset()
+			w := httptest.NewRecorder()
+			api.ServeHTTP(w, httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body)))
+			if w.Code < 400 {
+				t.Fatalf("应产生失败响应: %d %s", w.Code, w.Body.String())
+			}
+			// slog TextHandler 每条日志一行；多于或少于一行都说明记录点的判断错了。
+			lines := strings.Split(strings.TrimSuffix(captured.String(), "\n"), "\n")
+			if len(lines) != 1 {
+				t.Fatalf("应恰好一条日志，实际 %d 条: %q", len(lines), captured.String())
+			}
+			fields := parseLogLine(lines[0])
+			for _, want := range []struct{ key, value string }{
+				{"level", "WARN"},
+				{"msg", "请求失败"},
+				{"method", tc.method},
+				{"path", tc.path},
+				{"code", tc.code},
+				{"status", fmt.Sprintf("%d", w.Code)},
+				{"message", tc.message},
+			} {
+				if fields[want.key] != want.value {
+					t.Fatalf("字段 %s = %q，期望 %q；整行: %s", want.key, fields[want.key], want.value, lines[0])
+				}
+			}
+		})
+	}
+
+	captured.Reset()
+	healthy := httptest.NewRecorder()
+	api.ServeHTTP(healthy, httptest.NewRequest("GET", "/health", nil))
+	if healthy.Code != 200 || captured.Len() != 0 {
+		t.Fatalf("成功请求不应记录失败日志: %d %q", healthy.Code, captured.String())
+	}
+}
+
+// parseLogLine 把 slog TextHandler 的一行还原成 key=value；
+// 带引号的值按 Go 字符串字面量去引号，中文、空格与转义都不影响断言。
+func parseLogLine(line string) map[string]string {
+	fields := make(map[string]string, 8)
+	for line != "" {
+		line = strings.TrimLeft(line, " ")
+		eq := strings.IndexByte(line, '=')
+		if eq < 0 {
+			return fields
+		}
+		key, rest := line[:eq], line[eq+1:]
+		if rest == "" {
+			return fields
+		}
+		if rest[0] != '"' {
+			space := strings.IndexByte(rest, ' ')
+			if space < 0 {
+				fields[key] = rest
+				return fields
+			}
+			fields[key], line = rest[:space], rest[space:]
+			continue
+		}
+		end := quotedEnd(rest)
+		if value, err := strconv.Unquote(rest[:end]); err == nil {
+			fields[key] = value
+		}
+		line = rest[end:]
+	}
+	return fields
+}
+
+// quotedEnd 返回从开引号起的 Go 字符串字面量结束位置（含结尾引号）；
+// 未闭合时返回整段长度，交给 strconv.Unquote 报错。
+func quotedEnd(rest string) int {
+	for i := 1; i < len(rest); i++ {
+		switch rest[i] {
+		case '\\':
+			i++
+		case '"':
+			return i + 1
+		}
+	}
+	return len(rest)
 }

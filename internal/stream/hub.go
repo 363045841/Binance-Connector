@@ -14,6 +14,7 @@ import (
 
 	"binanceconnector/internal/config"
 	"binanceconnector/internal/model"
+	"binanceconnector/internal/protocol"
 )
 
 // Key 隔离市场、成交模式、盘口及 K 线周期；同一交易对在两个市场是不同的上游订阅。
@@ -129,7 +130,7 @@ func (h *Hub) Subscribe(key Key, lastID string) (*Subscription, error) {
 			}
 		} else {
 			f := model.NewFrame("status", key.Market, key.Symbol)
-			f.Code = "REPLAY_GAP"
+			f.Code = string(protocol.ReplayGap)
 			f.Message = "回放窗口不可用，请按 tradeId 回补或重新获取盘口快照"
 			complete := false
 			f.Complete = &complete

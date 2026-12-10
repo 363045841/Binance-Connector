@@ -26,6 +26,10 @@ $env:BINANCE_LIVE_TEST='1'; go test ./internal/binance -run '^TestLive' -v
 - 盘口是绝对数量增量，`0` 为删除；序号断档必须重新取基线。
 - 成交与盘口是两套订阅（`trades` / `depth`），盘口变化不得计入成交量。
 - 回退与兼容逻辑一律不写；不确定的状态用显式错误码暴露。
+- **一次请求只有一个时钟**：时长由 `internal/budget` 从入口发放，下游只消费；
+  禁止在 handler 或上游适配层另设定时器，也禁止让重试与超时相乘。
+- **重试只有一个主人**：只在「连接器 → Binance」这一跳、只针对连接建立/复用失败，
+  最多一次，并同时受请求预算与进程级重试令牌桶约束。超时、4xx、5xx 不重试。
 - 权重预算与冷却只由 `internal/limit` 维护：预算不足或冷却中一律返回
   `RATE_LIMITED`（HTTP 429 + `Retry-After`），禁止在请求路径里等待。
   限流状态落盘路径由 `BINANCE_LIMIT_STATE` 决定，默认与 `BINANCE_CACHE_DIR` 同级。
@@ -37,8 +41,10 @@ $env:BINANCE_LIVE_TEST='1'; go test ./internal/binance -run '^TestLive' -v
 
 | 包 | 职责 |
 |---|---|
-| `internal/config` | 配置与校验：按市场分组的 REST/历史/WS/归档地址与权重预算（含 `BINANCE_PROXY`，默认 `127.0.0.1:6666`） |
-| `internal/model` | V1 契约：`Bar` / `Trade` / `Level` / `Frame` / `Instrument` / `Funding` / `OpenInterest`，以及市场与品种 ID 的唯一定义（`markets.go`）、合约类别到会话与品种类别的映射（`contracts.go`） |
+| `internal/config` | 配置与校验：按市场分组的 REST/历史/WS/归档地址与权重预算（含 `BINANCE_PROXY`，默认 `127.0.0.1:6666`）与请求预算档位 |
+| `internal/protocol` | 对外契约唯一来源：协议版本、错误码目录（状态 + 可重试性）、成功/失败信封 |
+| `internal/budget` | 请求预算与进程级重试令牌桶；全仓库唯一的定时者 |
+| `internal/model` | v2 契约：`Bar` / `Trade` / `Level` / `Frame` / `Instrument` / `Funding` / `OpenInterest`，以及市场与品种 ID 的唯一定义（`markets.go`）、合约类别到会话与品种类别的映射（`contracts.go`） |
 | `internal/binance` | REST、WebSocket、盘口同步、归档；限流耦合已剥离 |
 | `internal/limit` | 权重预算准入、状态与持久化：窗口 / 已用权重 / 冷却，只决策不等待 |
 | `internal/stream` | 共享订阅 Hub：回放、背压、空闲回收 |
@@ -59,7 +65,8 @@ USDⓈ-M 永续的 WS 已按流类型拆分前缀，旧的 `wss://fstream.binanc
 
 `INVALID_REQUEST`、`UNSUPPORTED_CAPABILITY`、`RATE_LIMITED`、`ACCESS_DENIED`、
 `ARCHIVE_UNAVAILABLE`、`REPLAY_GAP`、`TRADE_GAP`、`UPSTREAM_UNAVAILABLE`、
-`TIMEOUT`、`RESOURCE_EXHAUSTED`、`NOT_FOUND`。
+`TIMEOUT`、`RESOURCE_EXHAUSTED`、`NOT_FOUND`、`STREAM_CAPACITY`。
+码表、HTTP 状态与 `retryable` 只在 `internal/protocol` 定义；任何包不得写裸错误码。
 来自 Binance 的 429/418 会带 `Retry-After`，共享冷却期间不继续访问上游。
 
 ## 测试
@@ -68,6 +75,8 @@ USDⓈ-M 永续的 WS 已按流类型拆分前缀，旧的 `wss://fstream.binanc
 - 外网验证统一由 `BINANCE_LIVE_TEST=1` 显式开启。
 - 表驱动覆盖：盘口断序/容量/原子性、成交方向缺失、归档毫秒/微秒、限频冷却、SSE 回放与背压、
   两市场的权重分档、WS 路由分派、永续专属端点拒绝现货调用。
+- `internal/protocol` 的架构约束测试会扫描生产代码：错误码字面量、`http.Client`、
+  `context.WithTimeout`、`os.Getenv` 出现在不允许的包里会直接失败。新增职责必须同步规则。
 - 测试里修改市场地址一律走 `withMarket` / `editMarket` 这类辅助函数：`Settings.Markets`
   装的是值类型，直接写 `s.Markets[market].REST` 不会生效。
 

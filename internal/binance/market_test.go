@@ -9,11 +9,14 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"binanceconnector/internal/budget"
 	"binanceconnector/internal/config"
 	"binanceconnector/internal/model"
+	"binanceconnector/internal/protocol"
 	"binanceconnector/internal/stream"
 )
 
@@ -410,14 +413,14 @@ func TestRateLimitCooldown(t *testing.T) {
 	c := New(s, nil)
 	defer c.Close()
 	err := c.Ping(context.Background(), model.MarketSpot)
-	var remote *Error
+	var remote *protocol.Error
 	if !errors.As(err, &remote) || remote.Code != "RATE_LIMITED" || remote.RetryAfter != time.Minute {
 		t.Fatalf("限频信息丢失: %v", err)
 	}
 
 	start := time.Now()
 	err = c.Ping(context.Background(), model.MarketSpot)
-	var limited *Error
+	var limited *protocol.Error
 	if !errors.As(err, &limited) || limited.Code != "RATE_LIMITED" || limited.RetryAfter <= 0 {
 		t.Fatalf("冷却期应返回限流错误: %v", err)
 	}
@@ -426,6 +429,33 @@ func TestRateLimitCooldown(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatalf("冷却期间仍访问上游: %d", calls)
+	}
+}
+
+// TestTimeoutIsNotRetried 验证一次超时只访问上游一次。
+// 幂等 GET 的陈旧连接重发已由 net/http Transport 负责，本地再叠一层会把超时放大成两倍。
+func TestTimeoutIsNotRetried(t *testing.T) {
+	var calls atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		time.Sleep(200 * time.Millisecond)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer up.Close()
+
+	s := withREST(settingsForTest(t), model.MarketSpot, up.URL)
+	c := New(s, nil)
+	defer c.Close()
+	ctx, _, cancel := budget.Start(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if err := c.Ping(ctx, model.MarketSpot); err == nil {
+		t.Fatal("预算耗尽必须失败")
+	}
+
+	// 留出旧实现「等待后再试一次」的窗口，期间上游仍在慢响应里。
+	time.Sleep(400 * time.Millisecond)
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("超时不应重试，上游命中 %d 次", got)
 	}
 }
 

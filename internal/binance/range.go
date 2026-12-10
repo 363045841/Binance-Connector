@@ -4,6 +4,7 @@ package binance
 
 import (
 	"binanceconnector/internal/model"
+	"binanceconnector/internal/protocol"
 	"context"
 	"fmt"
 	"net/url"
@@ -99,7 +100,7 @@ func (c *Client) forEachTrade(
 			}
 		}
 		if !done {
-			return &Error{Status: 422, Code: "RESOURCE_EXHAUSTED", Message: "成交时间范围超过分页预算，请缩小图表范围"}
+			return &protocol.Error{Code: protocol.ResourceExhausted, Message: "成交时间范围超过分页预算，请缩小图表范围"}
 		}
 	}
 	return nil
@@ -110,7 +111,7 @@ func (c *Client) TradeRange(ctx context.Context, market, symbol string, from, to
 	result := make([]model.Trade, 0)
 	err := c.forEachTrade(ctx, market, symbol, from, to, func(t model.Trade) error {
 		if len(result) >= maxRangeTrades {
-			return &Error{Status: 422, Code: "RESOURCE_EXHAUSTED", Message: fmt.Sprintf("成交范围超过 %d 笔，请缩小图表范围", maxRangeTrades)}
+			return &protocol.Error{Code: protocol.ResourceExhausted, Message: fmt.Sprintf("成交范围超过 %d 笔，请缩小图表范围", maxRangeTrades)}
 		}
 		result = append(result, t)
 		return nil

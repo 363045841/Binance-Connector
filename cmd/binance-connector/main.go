@@ -30,7 +30,7 @@ func main() {
 		store = limit.OpenFileStore(settings.LimitState)
 	}
 	api := server.New(binance.New(settings, store), settings)
-	httpServer := &http.Server{Addr: settings.Address, Handler: api, ReadTimeout: settings.HTTPTimeout, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 1 << 20}
+	httpServer := &http.Server{Addr: settings.Address, Handler: api, ReadTimeout: settings.HeaderTimeout, ReadHeaderTimeout: settings.HeaderTimeout, IdleTimeout: settings.IdleTimeout, MaxHeaderBytes: 1 << 20}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	finished := make(chan error, 1)

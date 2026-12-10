@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"binanceconnector/internal/model"
+	"binanceconnector/internal/protocol"
 	"binanceconnector/internal/stream"
 	"github.com/gorilla/websocket"
 )
@@ -53,7 +54,7 @@ func (c *Client) connect(ctx context.Context, market, kind, name string) (*socke
 	if err != nil {
 		return nil, err
 	}
-	dialer := websocket.Dialer{Proxy: ProxyFunc(c.Settings), HandshakeTimeout: c.Settings.HTTPTimeout}
+	dialer := websocket.Dialer{Proxy: ProxyFunc(c.Settings), HandshakeTimeout: c.Settings.ConnectTimeout}
 	conn, resp, err := dialer.DialContext(ctx, strings.TrimRight(settings.WS, "/")+prefix+name, nil)
 	if err != nil && resp != nil && resp.Body != nil {
 		resp.Body.Close()
@@ -62,10 +63,10 @@ func (c *Client) connect(ctx context.Context, market, kind, name string) (*socke
 		return nil, err
 	}
 	conn.SetReadLimit(8 << 20)
-	_ = conn.SetReadDeadline(time.Now().Add(90 * time.Second))
+	_ = conn.SetReadDeadline(time.Now().Add(c.Settings.WSReadTimeout))
 	conn.SetPingHandler(func(payload string) error {
-		_ = conn.SetReadDeadline(time.Now().Add(90 * time.Second))
-		return conn.WriteControl(websocket.PongMessage, []byte(payload), time.Now().Add(5*time.Second))
+		_ = conn.SetReadDeadline(time.Now().Add(c.Settings.WSReadTimeout))
+		return conn.WriteControl(websocket.PongMessage, []byte(payload), time.Now().Add(c.Settings.ConnectTimeout))
 	})
 	child, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(child, func() { conn.Close() })
@@ -83,7 +84,7 @@ func (c *Client) connect(ctx context.Context, market, kind, name string) (*socke
 				}
 				return
 			}
-			_ = conn.SetReadDeadline(time.Now().Add(90 * time.Second))
+			_ = conn.SetReadDeadline(time.Now().Add(c.Settings.WSReadTimeout))
 			select {
 			case s.messages <- data:
 			case <-child.Done():
@@ -217,7 +218,7 @@ func (c *Client) session(ctx context.Context, key stream.Key, topic *stream.Topi
 					missing, err := c.catchup(ctx, key, **lastID+1, id)
 					if err != nil {
 						f := liveFrame(key, "status")
-						f.Code = "TRADE_GAP"
+						f.Code = string(protocol.TradeGap)
 						f.Message = err.Error()
 						f.FromID = strconv.FormatInt(**lastID+1, 10)
 						f.ToID = strconv.FormatInt(id-1, 10)
@@ -329,7 +330,7 @@ func (c *Client) depthSession(ctx context.Context, key stream.Key, topic *stream
 		return err
 	}
 	ready := false
-	timer := time.NewTimer(c.Settings.HTTPTimeout)
+	timer := time.NewTimer(c.Settings.SyncTimeout)
 	defer timer.Stop()
 	for {
 		select {

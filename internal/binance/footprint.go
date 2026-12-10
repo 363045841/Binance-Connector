@@ -4,6 +4,7 @@ package binance
 
 import (
 	"binanceconnector/internal/model"
+	"binanceconnector/internal/protocol"
 	"context"
 	"fmt"
 	"math/big"
@@ -108,11 +109,11 @@ func (c *Client) Footprint(
 ) (model.FootprintSeries, error) {
 	from, to, err := validateFootprintRanges(ranges)
 	if err != nil {
-		return model.FootprintSeries{}, &Error{Status: 400, Code: "INVALID_REQUEST", Message: err.Error()}
+		return model.FootprintSeries{}, protocol.New(protocol.InvalidRequest, err.Error())
 	}
 	rowSize, err := parsePositiveRat(rowSizeText)
 	if err != nil {
-		return model.FootprintSeries{}, &Error{Status: 400, Code: "INVALID_REQUEST", Message: "rowSize 无效: " + err.Error()}
+		return model.FootprintSeries{}, protocol.Newf(protocol.InvalidRequest, "rowSize 无效: %v", err)
 	}
 	rowScale := decimalScale(rowSizeText)
 
@@ -134,7 +135,7 @@ func (c *Client) Footprint(
 		}
 		scanned++
 		if scanned > maxFootprintTrades {
-			return &Error{Status: 422, Code: "RESOURCE_EXHAUSTED", Message: fmt.Sprintf("足迹范围超过 %d 笔成交，请缩小图表范围", maxFootprintTrades)}
+			return &protocol.Error{Code: protocol.ResourceExhausted, Message: fmt.Sprintf("足迹范围超过 %d 笔成交，请缩小图表范围", maxFootprintTrades)}
 		}
 		price, err := parsePositiveRat(trade.Price)
 		if err != nil {

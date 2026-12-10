@@ -16,6 +16,7 @@ import (
 	"binanceconnector/internal/config"
 	"binanceconnector/internal/limit"
 	"binanceconnector/internal/model"
+	"binanceconnector/internal/protocol"
 )
 
 // memoryLimitStore 是 limit.Store 的内存实现，模拟重启后仍存在的账本。
@@ -76,12 +77,12 @@ func TestLocalRateLimitReturnsRateLimitedError(t *testing.T) {
 		t.Fatalf("首次请求应允许: %v", err)
 	}
 	err := client.Ping(context.Background(), model.MarketSpot)
-	var remote *Error
+	var remote *protocol.Error
 	if !errors.As(err, &remote) {
 		t.Fatalf("应返回限流错误: %v", err)
 	}
-	if remote.Status != http.StatusTooManyRequests || remote.Code != "RATE_LIMITED" {
-		t.Fatalf("状态或错误码不正确: %+v", remote)
+	if remote.Code != protocol.RateLimited {
+		t.Fatalf("错误码不正确: %+v", remote)
 	}
 	if remote.RetryAfter <= 0 {
 		t.Fatalf("RetryAfter 必须为正: %v", remote.RetryAfter)
@@ -123,7 +124,7 @@ func TestWindowSurvivesRestart(t *testing.T) {
 
 	second := New(s, store)
 	defer second.Close()
-	var remote *Error
+	var remote *protocol.Error
 	if err := second.Ping(context.Background(), model.MarketSpot); !errors.As(err, &remote) || remote.Code != "RATE_LIMITED" {
 		t.Fatalf("重启后应沿用窗口: %v", err)
 	}
@@ -146,7 +147,7 @@ func TestWindowSurvivesRestartWithFileStore(t *testing.T) {
 
 	second := New(s, limit.OpenFileStore(path))
 	defer second.Close()
-	var remote *Error
+	var remote *protocol.Error
 	if err := second.Ping(context.Background(), model.MarketSpot); !errors.As(err, &remote) || remote.Code != "RATE_LIMITED" {
 		t.Fatalf("重启后应沿用窗口: %v", err)
 	}
@@ -176,7 +177,7 @@ func TestCooldownSurvivesRestart(t *testing.T) {
 
 	second := New(s, store)
 	defer second.Close()
-	var remote *Error
+	var remote *protocol.Error
 	err := second.Ping(context.Background(), model.MarketSpot)
 	if !errors.As(err, &remote) || remote.Code != "RATE_LIMITED" {
 		t.Fatalf("重启后应沿用冷却: %v", err)
@@ -215,7 +216,7 @@ func TestCooldownBlocksBeforeUpstream(t *testing.T) {
 
 	client := New(s, store)
 	defer client.Close()
-	var remote *Error
+	var remote *protocol.Error
 	if err := client.Ping(context.Background(), model.MarketSpot); !errors.As(err, &remote) || remote.Code != "RATE_LIMITED" {
 		t.Fatalf("冷却期内应拒绝: %v", err)
 	}
@@ -269,7 +270,7 @@ func TestRestoredBudgetBoundary(t *testing.T) {
 				}
 				return
 			}
-			var remote *Error
+			var remote *protocol.Error
 			if !errors.As(err, &remote) || remote.Code != "RATE_LIMITED" {
 				t.Fatalf("应拒绝: %v", err)
 			}
@@ -353,7 +354,7 @@ func TestFutureWindowWithRoomAllowsRequest(t *testing.T) {
 	if err := client.Ping(context.Background(), model.MarketSpot); err != nil {
 		t.Fatalf("未来窗口应被拉回现在并放行: %v", err)
 	}
-	var remote *Error
+	var remote *protocol.Error
 	if err := client.Ping(context.Background(), model.MarketSpot); !errors.As(err, &remote) || remote.Code != "RATE_LIMITED" {
 		t.Fatalf("已用量应保留并在下次拒绝: %v", err)
 	}

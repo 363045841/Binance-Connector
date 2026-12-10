@@ -101,15 +101,18 @@ func (p *quoteProjection) quote(instrumentID string) ([]byte, bool) {
 	if p.emitted[instrumentID] == marker {
 		return nil, false
 	}
-	p.emitted[instrumentID] = marker
-	data, err := json.Marshal(struct {
-		Type         string      `json:"type"`
-		InstrumentID string      `json:"instrumentId"`
-		Quote        model.Quote `json:"quote"`
-	}{"quote", instrumentID, model.Quote{Last: last.Close, PrevClose: previous.Close, Timestamp: last.Timestamp}})
+	market, symbol, ok := model.SymbolFromInstrumentID(instrumentID)
+	if !ok {
+		return nil, false
+	}
+	frame := model.NewFrame("quote", market, symbol)
+	frame.Symbol = ""
+	frame.Quote = &model.Quote{Last: last.Close, PrevClose: previous.Close, Timestamp: last.Timestamp}
+	data, err := json.Marshal(frame)
 	if err != nil {
 		return nil, false
 	}
+	p.emitted[instrumentID] = marker
 	return data, true
 }
 
