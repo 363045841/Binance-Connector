@@ -129,8 +129,9 @@ func localLimitError(market string, err error) error {
 	}
 }
 
-// request 获取响应并校准上游出口权重；幂等 GET 在本地代理连接抖动时最多重试一次，
-// 不做无限重试，也不掩盖 4xx/5xx 上游状态。
+// request 获取响应并校准上游出口权重；每次调用只发一次请求。
+// 幂等 GET 在陈旧连接上的重发由 net/http Transport 自己完成，
+// 这里不再叠加第二层重试，避免一次超时被重试放大成两倍等待。
 func (c *Client) request(ctx context.Context, market string, endpoint config.Endpoint, path string, query url.Values, weight int, key bool) (*http.Response, error) {
 	settings, err := c.market(market)
 	if err != nil {
@@ -143,25 +144,16 @@ func (c *Client) request(ctx context.Context, market string, endpoint config.End
 	if len(query) > 0 {
 		target += "?" + query.Encode()
 	}
-	var resp *http.Response
-	for attempt := 0; ; attempt++ {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
-		if err != nil {
-			return nil, err
-		}
-		if key && c.Settings.APIKey != "" {
-			req.Header.Set("X-MBX-APIKEY", c.Settings.APIKey)
-		}
-		resp, err = c.HTTP.Do(req)
-		if err == nil {
-			break
-		}
-		if attempt >= 1 || ctx.Err() != nil {
-			return nil, err
-		}
-		if err := Sleep(ctx, 250*time.Millisecond); err != nil {
-			return nil, err
-		}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return nil, err
+	}
+	if key && c.Settings.APIKey != "" {
+		req.Header.Set("X-MBX-APIKEY", c.Settings.APIKey)
+	}
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return nil, err
 	}
 	if n, err := strconv.Atoi(resp.Header.Get("X-MBX-USED-WEIGHT-1M")); err == nil {
 		c.limits.Observe(market, n)

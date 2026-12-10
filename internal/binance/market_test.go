@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -426,6 +427,32 @@ func TestRateLimitCooldown(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatalf("冷却期间仍访问上游: %d", calls)
+	}
+}
+
+// TestTimeoutIsNotRetried 验证一次超时只访问上游一次。
+// 幂等 GET 的陈旧连接重发已由 net/http Transport 负责，本地再叠一层会把超时放大成两倍。
+func TestTimeoutIsNotRetried(t *testing.T) {
+	var calls atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		time.Sleep(200 * time.Millisecond)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer up.Close()
+
+	s := withREST(settingsForTest(t), model.MarketSpot, up.URL)
+	s.HTTPTimeout = 50 * time.Millisecond
+	c := New(s, nil)
+	defer c.Close()
+	if err := c.Ping(context.Background(), model.MarketSpot); err == nil {
+		t.Fatal("超过超时上限必须失败")
+	}
+
+	// 留出旧实现「等待 250ms 后再试一次」的窗口，期间上游仍在 200ms 的慢响应里。
+	time.Sleep(400 * time.Millisecond)
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("超时不应重试，上游命中 %d 次", got)
 	}
 }
 
