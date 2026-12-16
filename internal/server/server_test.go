@@ -114,17 +114,16 @@ func TestValidationAndCapabilities(t *testing.T) {
 func TestInstrumentMarketResolution(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
-		input    instrumentInput
+		input    protocol.InstrumentReference
 		wantMark string
 		wantErr  bool
 	}{
-		{"现货", instrumentInput{ID: "binance:spot:BTCUSDT"}, model.MarketSpot, false},
-		{"永续", instrumentInput{ID: "binance:perp:BTCUSDT"}, model.MarketPerp, false},
-		{"缺 ID", instrumentInput{Symbol: "BTCUSDT"}, "", true},
-		{"未知市场", instrumentInput{ID: "binance:usdm:BTCUSDT"}, "", true},
-		{"symbol 与 ID 不一致", instrumentInput{ID: "binance:perp:BTCUSDT", Symbol: "ETHUSDT"}, "", true},
-		{"providerRef.market 不一致", instrumentInput{ID: "binance:spot:BTCUSDT", ProviderRef: map[string]any{"market": "perp"}}, "", true},
-		{"providerRef.symbol 不一致", instrumentInput{ID: "binance:perp:BTCUSDT", ProviderRef: map[string]any{"symbol": "ETHUSDT"}}, "", true},
+		{"现货", protocol.InstrumentReference{Id: "binance:spot:BTCUSDT", ProviderRef: protocol.ProviderRef{"market": "spot", "symbol": "BTCUSDT"}}, model.MarketSpot, false},
+		{"永续", protocol.InstrumentReference{Id: "binance:perp:BTCUSDT", ProviderRef: protocol.ProviderRef{"market": "perp", "symbol": "BTCUSDT"}}, model.MarketPerp, false},
+		{"缺 ID", protocol.InstrumentReference{ProviderRef: protocol.ProviderRef{"symbol": "BTCUSDT"}}, "", true},
+		{"未知市场", protocol.InstrumentReference{Id: "binance:usdm:BTCUSDT", ProviderRef: protocol.ProviderRef{"market": "usdm"}}, "", true},
+		{"providerRef.market 不一致", protocol.InstrumentReference{Id: "binance:spot:BTCUSDT", ProviderRef: protocol.ProviderRef{"market": "perp"}}, "", true},
+		{"providerRef.symbol 不一致", protocol.InstrumentReference{Id: "binance:perp:BTCUSDT", ProviderRef: protocol.ProviderRef{"symbol": "ETHUSDT"}}, "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			market, _, err := resolveInstrument("binance", tc.input)
@@ -142,7 +141,7 @@ func TestInstrumentMarketResolution(t *testing.T) {
 }
 
 // searchItems 经真实 handler 搜索品种目录并解包 items，失败即终止用例。
-func searchItems(t *testing.T, api *Server, body string) []model.Instrument {
+func searchItems(t *testing.T, api *Server, body string) []protocol.InstrumentDescriptor {
 	t.Helper()
 	w := httptest.NewRecorder()
 	api.ServeHTTP(w, httptest.NewRequest("POST", prefix+"/instruments/search", strings.NewReader(body)))
@@ -150,9 +149,7 @@ func searchItems(t *testing.T, api *Server, body string) []model.Instrument {
 		t.Fatalf("搜索失败: %d %s", w.Code, w.Body.String())
 	}
 	var envelope struct {
-		Data struct {
-			Items []model.Instrument `json:"items"`
-		} `json:"data"`
+		Data protocol.InstrumentSearchData `json:"data"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &envelope); err != nil {
 		t.Fatal(err)
@@ -161,10 +158,10 @@ func searchItems(t *testing.T, api *Server, body string) []model.Instrument {
 }
 
 // instrumentIDs 提取目录条目的稳定 ID，用于断言顺序与截断结果。
-func instrumentIDs(items []model.Instrument) []string {
+func instrumentIDs(items []protocol.InstrumentDescriptor) []string {
 	out := make([]string, 0, len(items))
 	for _, item := range items {
-		out = append(out, item.ID)
+		out = append(out, item.Id)
 	}
 	return out
 }
@@ -189,13 +186,9 @@ func TestSearchMergesMarkets(t *testing.T) {
 	s = editMarket(s, model.MarketPerp, func(m *config.MarketSettings) { m.REST = up.URL })
 	api := New(binance.New(s, nil), s)
 	defer api.Close()
-	// 省略 market 时两个市场都搜，同代码现货在前（与「不带后缀即现货」一致）。
+	// 同一代码跨市场都可见，稳定排序保留现货在前。
 	if got := strings.Join(instrumentIDs(searchItems(t, api, `{"sourceId":"binance","keyword":"BTCUSDT","limit":10}`)), ","); got != "binance:spot:BTCUSDT,binance:perp:BTCUSDT" {
 		t.Fatalf("跨市场搜索应同时返回现货与永续，实际 %s", got)
-	}
-	// 显式限定市场时只返回该市场。
-	if got := strings.Join(instrumentIDs(searchItems(t, api, `{"sourceId":"binance","keyword":"BTCUSDT","market":"perp","limit":10}`)), ","); got != "binance:perp:BTCUSDT" {
-		t.Fatalf("限定永续市场不应返回现货，实际 %s", got)
 	}
 	// 截断发生在合并之后：limit=2 时两个市场的 BTCUSDT 都在，不会被截掉其中一个。
 	if got := strings.Join(instrumentIDs(searchItems(t, api, `{"sourceId":"binance","keyword":"BTCUSDT","limit":2}`)), ","); got != "binance:spot:BTCUSDT,binance:perp:BTCUSDT" {
@@ -205,12 +198,6 @@ func TestSearchMergesMarkets(t *testing.T) {
 	// 说明名额没有被现货目录占满（先拼现货再截断会漏掉永续）。
 	if got := strings.Join(instrumentIDs(searchItems(t, api, `{"sourceId":"binance","keyword":"","limit":3}`)), ","); got != "binance:spot:AAAUSDT,binance:perp:AAAUSDT,binance:spot:BBBUSDT" {
 		t.Fatalf("截断前必须按代码排序，实际 %s", got)
-	}
-	// 未知市场仍然显式拒绝，不退化成跨市场搜索。
-	w := httptest.NewRecorder()
-	api.ServeHTTP(w, httptest.NewRequest("POST", prefix+"/instruments/search", strings.NewReader(`{"sourceId":"binance","keyword":"BTCUSDT","market":"usdm","limit":10}`)))
-	if w.Code != 400 {
-		t.Fatalf("未知市场应拒绝，实际 %d", w.Code)
 	}
 }
 
@@ -236,7 +223,7 @@ func TestSearchTradFiPerpetual(t *testing.T) {
 
 	// Pre-IPO 永续按 stock 归类并落在永续市场会话上。
 	items := searchItems(t, api, `{"sourceId":"binance","keyword":"ANTUSDT","limit":10}`)
-	if len(items) != 1 || items[0].ID != "binance:perp:ANTUSDT" || items[0].InstrumentType != model.InstrumentTypeStock || items[0].MarketModelID != model.MarketModelPerp {
+	if len(items) != 1 || items[0].Id != "binance:perp:ANTUSDT" || items[0].InstrumentType != protocol.InstrumentType("stock") || items[0].MarketModelId != model.MarketModelPerp {
 		t.Fatalf("Pre-IPO 永续目录错误: %+v", items)
 	}
 	// 请求 stock 时返回该类品种；请求 crypto 时不混入 TradFi；请求本源没有的类别返回空。
@@ -372,7 +359,7 @@ func TestBarsLocalRateLimit(t *testing.T) {
 	})
 	api := New(binance.New(s, nil), s)
 	defer api.Close()
-	body := `{"sourceId":"binance","instrument":{"id":"binance:spot:BTCUSDT","symbol":"BTCUSDT"},"period":"1","adjustment":"none","aggregation":"original","limit":1}`
+	body := `{"sourceId":"binance","instrument":{"id":"binance:spot:BTCUSDT","providerRef":{"market":"spot","symbol":"BTCUSDT"}},"period":"1","adjustment":"none","aggregation":"original","limit":1}`
 
 	first := httptest.NewRecorder()
 	api.ServeHTTP(first, httptest.NewRequest("POST", prefix+"/bars", strings.NewReader(body)))
@@ -409,7 +396,7 @@ func TestFailureLog(t *testing.T) {
 		name, method, path, body, code, message string
 	}{
 		{"兜底路由", "GET", prefix + "/no-such-endpoint", "", "NOT_FOUND", "接口不存在或请求方法不匹配"},
-		{"参数校验", "POST", prefix + "/bars", `{"sourceId":"binance","instrument":{"id":"binance:spot:BTCUSDT"},"period":"1","limit":0}`, "INVALID_REQUEST", "limit 必须为 1–1000，beforeTimestamp 必须为正毫秒"},
+		{"参数校验", "POST", prefix + "/bars", `{"sourceId":"binance","instrument":{"id":"binance:spot:BTCUSDT","providerRef":{"market":"spot","symbol":"BTCUSDT"}},"period":"1","adjustment":"none","aggregation":"original","limit":1001}`, "INVALID_REQUEST", "limit 必须为 1–1000，beforeTimestamp 必须为正毫秒"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			captured.Reset()

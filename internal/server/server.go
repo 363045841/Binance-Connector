@@ -216,35 +216,15 @@ func decode(w http.ResponseWriter, r *http.Request, dst any) bool {
 	return true
 }
 
-// instrumentInput 只接受 v2 的路由引用，不在 API 中保存用户图表状态。
-type instrumentInput struct {
-	ID          string         `json:"id"`
-	Symbol      string         `json:"symbol"`
-	Exchange    string         `json:"exchange,omitempty"`
-	ProviderRef map[string]any `json:"providerRef,omitempty"`
-}
-
-// resolveInstrument 校验来源、交易所、市场与稳定 ID，防止跨市场混用成交与背景 K 线。
-// 市场只由 ID 前缀决定；providerRef 若出现必须与 ID 一致，而不是另立一套真相。
-func resolveInstrument(source string, instrument instrumentInput) (market, symbol string, err error) {
+// resolveInstrument 校验来源与协议品种引用，市场只由稳定 ID 前缀决定；
+// providerRef 若出现必须与 ID 一致，不是第二套真相。
+func resolveInstrument(source string, instrument protocol.InstrumentReference) (market, symbol string, err error) {
 	if source != model.SourceID {
 		return "", "", fmt.Errorf("sourceId 必须为 binance")
 	}
-	if instrument.Exchange != "" && !strings.EqualFold(instrument.Exchange, "BINANCE") {
-		return "", "", fmt.Errorf("instrument.exchange 必须为 BINANCE")
-	}
-	market, symbol, ok := model.SymbolFromInstrumentID(instrument.ID)
+	market, symbol, ok := model.SymbolFromInstrumentID(instrument.Id)
 	if !ok {
 		return "", "", fmt.Errorf("instrument.id 必须为 binance:spot:<symbol> 或 binance:perp:<symbol>")
-	}
-	if instrument.Symbol != "" {
-		normalized, err := model.Symbol(instrument.Symbol)
-		if err != nil {
-			return "", "", err
-		}
-		if normalized != symbol {
-			return "", "", fmt.Errorf("instrument.symbol 与 instrument.id 不一致")
-		}
 	}
 	if raw, ok := instrument.ProviderRef["market"]; ok && raw != market {
 		return "", "", fmt.Errorf("providerRef.market 与 instrument.id 的市场不一致")
@@ -255,23 +235,151 @@ func resolveInstrument(source string, instrument instrumentInput) (market, symbo
 	return market, symbol, nil
 }
 
+// protocolStringPtr 返回字符串指针，供协议可选文本字段使用。
+func protocolStringPtr(value string) *string { return &value }
+
+// protocolSourceCapabilities 构造协议生成的源级能力声明。
+func protocolSourceCapabilities() protocol.SourceCapabilities {
+	periods := make([]protocol.KLinePeriod, 0, len(model.PeriodNames))
+	for _, period := range model.PeriodNames {
+		periods = append(periods, protocol.KLinePeriod(period))
+	}
+	instrumentTypes := make([]protocol.InstrumentType, 0, 9)
+	for _, instrumentType := range model.InstrumentTypes() {
+		instrumentTypes = append(instrumentTypes, protocol.InstrumentType(instrumentType))
+	}
+	return protocol.SourceCapabilities{
+		InstrumentTypes: instrumentTypes,
+		Bars: &protocol.BarCapability{
+			Periods:     periods,
+			Adjustments: []protocol.KLineAdjustment{protocol.KLineAdjustmentNone},
+		},
+		Aggregations: []protocol.BarAggregation{protocol.BarAggregationOriginal},
+		LiveBars:     true,
+		TimeShare:    false,
+		Footprint:    &protocol.FootprintCapability{History: true, Live: true},
+	}
+}
+
+// protocolInstrumentCapabilities 构造协议生成的品种级能力声明。
+func protocolInstrumentCapabilities() protocol.InstrumentCapabilities {
+	periods := make([]protocol.KLinePeriod, 0, len(model.PeriodNames))
+	for _, period := range model.PeriodNames {
+		periods = append(periods, protocol.KLinePeriod(period))
+	}
+	return protocol.InstrumentCapabilities{
+		Bars: protocol.BarCapability{
+			Periods:     periods,
+			Adjustments: []protocol.KLineAdjustment{protocol.KLineAdjustmentNone},
+		},
+		TradingCalendar: false,
+		TimeShare:       false,
+		Footprint:       &protocol.FootprintCapability{History: true, Live: true},
+	}
+}
+
+// protocolMarketModels 构造协议生成的市场模型声明。
+func protocolMarketModels(market string) []protocol.MarketModel {
+	id := model.MarketModelSpot
+	if market == model.MarketPerp {
+		id = model.MarketModelPerp
+	}
+	return []protocol.MarketModel{{
+		Id:       id,
+		TimeZone: "UTC",
+		DayBoundary: protocol.DayBoundary{
+			Time: "00:00",
+			Zone: "UTC",
+		},
+		Sessions:              []protocol.SessionRange{{Open: 0, Close: 1440}},
+		SlotMinutes:           1,
+		DefaultAggregation:    protocol.BarAggregationOriginal,
+		SupportedAggregations: []protocol.BarAggregation{protocol.BarAggregationOriginal},
+		PageLimit:             1000,
+		TradingDays:           []int{0, 1, 2, 3, 4, 5, 6},
+	}}
+}
+
+// protocolInstrument 将内部目录条目映射为协议生成的品种描述。
+func protocolInstrument(item model.Instrument) protocol.InstrumentDescriptor {
+	currency := item.Currency
+	tick, lot := item.TickSize, item.LotSize
+	volumeUnit := protocol.VolumeUnit("baseAsset")
+	ref := make(protocol.ProviderRef, len(item.ProviderRef))
+	for key, value := range item.ProviderRef {
+		ref[key] = value
+	}
+	return protocol.InstrumentDescriptor{
+		Id:             item.ID,
+		SourceId:       item.SourceID,
+		Symbol:         item.Symbol,
+		Name:           item.Name,
+		InstrumentType: protocol.InstrumentType(item.InstrumentType),
+		Exchange:       item.Exchange,
+		MarketModelId:  item.MarketModelID,
+		Currency:       &currency,
+		TickSize:       &tick,
+		LotSize:        &lot,
+		VolumeUnit:     &volumeUnit,
+		ProviderRef:    ref,
+		Capabilities:   protocolInstrumentCapabilities(),
+	}
+}
+
+// protocolBar 将内部 K 线映射为协议生成的 Bar。
+func protocolBar(item model.Bar) protocol.Bar {
+	volume, turnover := item.Volume, item.Turnover
+	return protocol.Bar{
+		Timestamp: int(item.Timestamp),
+		Open:      item.Open,
+		High:      item.High,
+		Low:       item.Low,
+		Close:     item.Close,
+		Volume:    &volume,
+		Turnover:  &turnover,
+	}
+}
+
+// protocolFootprintData 将内部足迹聚合映射为清理回显后的协议响应。
+func protocolFootprintData(series model.FootprintSeries) protocol.FootprintData {
+	bars := make([]protocol.FootprintBar, 0, len(series.Bars))
+	for _, bar := range series.Bars {
+		cells := make([]protocol.FootprintCell, 0, len(bar.Cells))
+		for _, cell := range bar.Cells {
+			cells = append(cells, protocol.FootprintCell{
+				Tier:        cell.Tier,
+				Price:       cell.Price,
+				Bid:         cell.Bid,
+				Ask:         cell.Ask,
+				BidTurnover: cell.BidTurnover,
+				AskTurnover: cell.AskTurnover,
+			})
+		}
+		bars = append(bars, protocol.FootprintBar{Timestamp: int(bar.Timestamp), Cells: cells})
+	}
+	return protocol.FootprintData{Bars: bars}
+}
+
 // probe 报告真实 REST 探测结果，不把本机启动等同于上游可用。
 func (s *Server) probe(w http.ResponseWriter, r *http.Request) {
 	market, ok := queryMarket(w, r)
 	if !ok {
 		return
 	}
-	started := time.Now()
-	status, message := "online", fmt.Sprintf("Binance %s REST 可达；流连接状态由 SSE status 报告", market)
+	status := protocol.MarketDataStatusOnline
+	message := fmt.Sprintf("Binance %s REST 可达；流连接状态由 SSE status 报告", market)
 	if err := s.Client.Ping(r.Context(), market); err != nil {
-		status = "offline"
+		status = protocol.MarketDataStatusOffline
 		message = err.Error()
 	}
-	capabilities := model.Capabilities()
-	if market == model.MarketPerp {
-		capabilities = model.PerpCapabilities()
-	}
-	success(w, map[string]any{"protocolVersion": protocol.Version, "status": status, "checkedAt": time.Now().UnixMilli(), "latencyMs": time.Since(started).Milliseconds(), "message": message, "market": market, "marketModels": []any{model.MarketModel(market)}, "capabilities": capabilities})
+	success(w, protocol.ProbeData{
+		ProtocolVersion: protocol.ProtocolVersionA2,
+		Status:          status,
+		CheckedAt:       int(time.Now().UnixMilli()),
+		Message:         protocolStringPtr(message),
+		MarketModels:    protocolMarketModels(market),
+		Capabilities:    protocolSourceCapabilities(),
+	})
 }
 
 // search 搜索品种目录；market 为空时合并全部市场，显式声明时只搜该市场。
@@ -279,37 +387,23 @@ func (s *Server) probe(w http.ResponseWriter, r *http.Request) {
 // 否则用户不加后缀就永远搜不到永续。任一市场查询失败即整体失败，
 // 不返回半个市场的结果——那会被误读成「该品种不存在」。
 func (s *Server) search(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		SourceID        string   `json:"sourceId"`
-		Market          string   `json:"market,omitempty"`
-		Keyword         string   `json:"keyword"`
-		Limit           int      `json:"limit"`
-		InstrumentTypes []string `json:"instrumentTypes,omitempty"`
-	}
+	var body protocol.InstrumentSearchRequest
 	if !decode(w, r, &body) {
 		return
 	}
-	if body.SourceID != model.SourceID || body.Limit < 1 || body.Limit > 100 || len(body.Keyword) > 128 {
-		failure(w, protocol.InvalidRequest, "sourceId/market/limit/keyword 无效")
+	if body.SourceId != model.SourceID || body.Limit > 100 || len(body.Keyword) > 128 {
+		failure(w, protocol.InvalidRequest, "sourceId/limit/keyword 无效")
 		return
-	}
-	// 空 market 表示不限市场，按声明顺序逐个查询后合并。
-	markets := model.Markets()
-	if body.Market != "" {
-		if !model.ValidMarket(body.Market) {
-			failure(w, protocol.InvalidRequest, "sourceId/market/limit/keyword 无效")
-			return
-		}
-		markets = []string{body.Market}
 	}
 	// 类别过滤按源真正提供的类别求交集：本源没有请求的类别时返回空列表，
 	// 既不把「本源没有该类别」当成错误，也不跳过过滤把其他类别塞回结果。
-	allowed := make(map[string]struct{}, len(body.InstrumentTypes))
+	allowed := make(map[protocol.InstrumentType]struct{}, len(body.InstrumentTypes))
 	for _, instrumentType := range body.InstrumentTypes {
 		allowed[instrumentType] = struct{}{}
 	}
 	keyword := strings.ToUpper(strings.TrimSpace(body.Keyword))
-	matches := make([]model.Instrument, 0, body.Limit*len(markets))
+	markets := model.Markets()
+	matches := make([]protocol.InstrumentDescriptor, 0, body.Limit*len(markets))
 	for _, market := range markets {
 		items, err := s.Client.Instruments(r.Context(), market)
 		if err != nil {
@@ -317,78 +411,78 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, item := range items {
-			_, allowedType := allowed[item.InstrumentType]
+			_, allowedType := allowed[protocol.InstrumentType(item.InstrumentType)]
 			if len(allowed) > 0 && !allowedType {
 				continue
 			}
 			if strings.Contains(item.Symbol, keyword) || strings.Contains(strings.ToUpper(item.Name), keyword) {
-				matches = append(matches, item)
+				matches = append(matches, protocolInstrument(item))
 			}
 		}
 	}
-	// 合并后按代码排序再截断，而不是「先拼现货再截断」：同一代码在两个市场各有一条
-	// 独立身份，排序让它们相邻，截断就不会只留下其中一个。稳定排序保留市场声明顺序
-	//（现货在前），与「不带后缀即现货」的输入约定一致。
+	// 合并后按代码排序再截断，稳定排序保留市场声明顺序（现货在前）。
 	sort.SliceStable(matches, func(i, j int) bool { return matches[i].Symbol < matches[j].Symbol })
 	if len(matches) > body.Limit {
 		matches = matches[:body.Limit]
 	}
-	success(w, map[string]any{"items": matches})
+	success(w, protocol.InstrumentSearchData{Items: matches})
 }
 
 // bars 获取 exclusive 游标之前的 UTC 原生历史 K 线。
 func (s *Server) bars(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		SourceID    string          `json:"sourceId"`
-		Instrument  instrumentInput `json:"instrument"`
-		Period      string          `json:"period"`
-		Adjustment  string          `json:"adjustment"`
-		Aggregation string          `json:"aggregation"`
-		Limit       int             `json:"limit"`
-		Before      *int64          `json:"beforeTimestamp,omitempty"`
-	}
+	var body protocol.BarsRequest
 	if !decode(w, r, &body) {
 		return
 	}
-	market, symbol, err := resolveInstrument(body.SourceID, body.Instrument)
+	market, symbol, err := resolveInstrument(body.SourceId, body.Instrument)
 	if err != nil {
 		failure(w, protocol.InvalidRequest, err.Error())
 		return
 	}
-	if _, ok := model.Periods[body.Period]; !ok {
+	period := string(body.Period)
+	if _, ok := model.Periods[period]; !ok {
 		failure(w, protocol.UnsupportedCapability, "不支持该周期")
 		return
 	}
-	if body.Limit < 1 || body.Limit > 1000 || (body.Before != nil && *body.Before <= 0) {
+	if body.Limit > 1000 || (body.BeforeTimestamp != nil && *body.BeforeTimestamp <= 0) {
 		failure(w, protocol.InvalidRequest, "limit 必须为 1–1000，beforeTimestamp 必须为正毫秒")
 		return
 	}
-	if (body.Adjustment != "" && body.Adjustment != "none") || (body.Aggregation != "" && body.Aggregation != "original") {
+	if body.Adjustment != protocol.KLineAdjustmentNone || body.Aggregation != protocol.BarAggregationOriginal {
 		failure(w, protocol.UnsupportedCapability, "仅支持 none / original")
 		return
 	}
-	items, err := s.Client.Bars(r.Context(), market, symbol, body.Period, body.Limit, body.Before)
+	var before *int64
+	if body.BeforeTimestamp != nil {
+		value := int64(*body.BeforeTimestamp)
+		before = &value
+	}
+	items, err := s.Client.Bars(r.Context(), market, symbol, period, body.Limit, before)
 	if err != nil {
 		upstream(w, err)
 		return
 	}
-	older := "unknown"
+	older := protocol.OlderDataStatusUnknown
 	if len(items) == 0 {
-		older = "exhausted"
+		older = protocol.OlderDataStatusExhausted
 	}
-	success(w, map[string]any{"instrumentId": body.Instrument.ID, "market": market, "period": body.Period, "adjustment": "none", "aggregation": "original", "timezone": "UTC", "volumeUnit": "baseAsset", "items": items, "olderData": older})
+	bars := make([]protocol.Bar, 0, len(items))
+	for _, item := range items {
+		bars = append(bars, protocolBar(item))
+	}
+	success(w, protocol.BarsData{Items: bars, OlderData: older})
 }
 
 // trades 获取有界成交批次，raw 的游标是 tradeId，aggregated 的游标是 aggTradeId。
 func (s *Server) trades(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		SourceID   string          `json:"sourceId"`
-		Instrument instrumentInput `json:"instrument"`
-		Kind       string          `json:"kind"`
-		Limit      int             `json:"limit"`
-		FromID     *string         `json:"fromId,omitempty"`
-		Start      *int64          `json:"startTime,omitempty"`
-		End        *int64          `json:"endTime,omitempty"`
+		SourceID   string                       `json:"sourceId"`
+		Instrument protocol.InstrumentReference `json:"instrument"`
+		Kind       string                       `json:"kind"`
+		Limit      int                          `json:"limit"`
+		FromID     *string                      `json:"fromId,omitempty"`
+		Start      *int64                       `json:"startTime,omitempty"`
+		End        *int64                       `json:"endTime,omitempty"`
 	}
 	if !decode(w, r, &body) {
 		return
@@ -451,7 +545,7 @@ func (s *Server) trades(w http.ResponseWriter, r *http.Request) {
 		id, _ := strconv.ParseInt(items[len(items)-1].TradeID, 10, 64)
 		next = strconv.FormatInt(id+1, 10)
 	}
-	success(w, map[string]any{"sourceId": model.SourceID, "instrumentId": body.Instrument.ID, "market": market, "kind": body.Kind, "volumeUnit": "baseAsset", "items": items, "nextFromId": next, "coverage": map[string]any{"status": "page", "completeRange": false}})
+	success(w, map[string]any{"sourceId": model.SourceID, "instrumentId": body.Instrument.Id, "market": market, "kind": body.Kind, "volumeUnit": "baseAsset", "items": items, "nextFromId": next, "coverage": map[string]any{"status": "page", "completeRange": false}})
 }
 
 // queryMarket 解析单品种端点上的市场参数；缺省为现货，未知市场直接拒绝。
@@ -470,10 +564,10 @@ func queryMarket(w http.ResponseWriter, r *http.Request) (string, bool) {
 // tradeRange 返回具有确定覆盖边界的原始成交，失败时不发布半份统计数据。
 func (s *Server) tradeRange(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		SourceID   string          `json:"sourceId"`
-		Instrument instrumentInput `json:"instrument"`
-		From       int64           `json:"from"`
-		To         int64           `json:"to"`
+		SourceID   string                       `json:"sourceId"`
+		Instrument protocol.InstrumentReference `json:"instrument"`
+		From       int64                        `json:"from"`
+		To         int64                        `json:"to"`
 	}
 	if !decode(w, r, &body) {
 		return
@@ -498,26 +592,25 @@ func (s *Server) tradeRange(w http.ResponseWriter, r *http.Request) {
 // footprintRange 返回按 bar 区间聚合的足迹数据；区间由图表按自己的 bar 边界给出，
 // Connector 只负责把成交按价格档位累计，前端不再接收逐笔成交。
 func (s *Server) footprintRange(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		SourceID   string                 `json:"sourceId"`
-		Instrument instrumentInput        `json:"instrument"`
-		RowSize    string                 `json:"rowSize"`
-		Ranges     []model.FootprintRange `json:"ranges"`
-	}
+	var body protocol.FootprintRequest
 	if !decode(w, r, &body) {
 		return
 	}
-	market, symbol, err := resolveInstrument(body.SourceID, body.Instrument)
+	market, symbol, err := resolveInstrument(body.SourceId, body.Instrument)
 	if err != nil {
 		failure(w, protocol.InvalidRequest, err.Error())
 		return
 	}
-	series, err := s.Client.Footprint(r.Context(), market, symbol, body.Ranges, body.RowSize)
+	ranges := make([]model.FootprintRange, 0, len(body.Ranges))
+	for _, item := range body.Ranges {
+		ranges = append(ranges, model.FootprintRange{From: int64(item.From), To: int64(item.To)})
+	}
+	series, err := s.Client.Footprint(r.Context(), market, symbol, ranges, body.RowSize)
 	if err != nil {
 		upstream(w, err)
 		return
 	}
-	success(w, series)
+	success(w, protocolFootprintData(series))
 }
 
 // querySymbol 校验单品种端点的 symbol 参数，市场由调用方用 queryMarket 取得。
@@ -609,7 +702,7 @@ func (s *Server) liveBars(w http.ResponseWriter, r *http.Request) {
 	for i, instrument := range instruments {
 		keys[i] = stream.Key{Market: instrument.Market, Kind: "bars", Symbol: instrument.Symbol, Period: period}
 	}
-	s.sse(w, r, keys, nil, true, 1)
+	s.sse(w, r, keys, nil, true, 1, true)
 }
 
 // liveTrades 为 raw 和 aggregated 创建隔离的订阅及回放空间。
@@ -630,7 +723,7 @@ func (s *Server) liveTrades(w http.ResponseWriter, r *http.Request) {
 		failure(w, protocol.InvalidRequest, "kind 为 raw/aggregated")
 		return
 	}
-	s.sse(w, r, []stream.Key{{Market: market, Kind: keyKind, Symbol: symbol}}, nil, false, 0)
+	s.sse(w, r, []stream.Key{{Market: market, Kind: keyKind, Symbol: symbol}}, nil, false, 0, false)
 }
 
 // liveDepth 订阅经过本地连续性校验的盘口快照与绝对量增量。
@@ -643,7 +736,7 @@ func (s *Server) liveDepth(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.sse(w, r, []stream.Key{{Market: market, Kind: "depth", Symbol: symbol}}, nil, false, 0)
+	s.sse(w, r, []stream.Key{{Market: market, Kind: "depth", Symbol: symbol}}, nil, false, 0, false)
 }
 
 // entryMapper 把上游帧改写成下游协议帧；nil 表示原样透传。
@@ -651,7 +744,7 @@ type entryMapper func(stream.Entry) (stream.Entry, bool)
 
 // sse 把一个或多个 topic 合并到一条 SSE 连接。
 // 单流连接沿用 Last-Event-ID 续传；多流连接的游标无法用单个 ID 表达，改为重新快照。
-func (s *Server) sse(w http.ResponseWriter, r *http.Request, keys []stream.Key, mapper entryMapper, live bool, snapshotSize int) {
+func (s *Server) sse(w http.ResponseWriter, r *http.Request, keys []stream.Key, mapper entryMapper, live bool, snapshotSize int, sharedFrames bool) {
 	if _, ok := w.(http.Flusher); !ok {
 		failure(w, protocol.UnsupportedCapability, "HTTP Transport 不支持流式响应")
 		return
@@ -689,7 +782,14 @@ func (s *Server) sse(w http.ResponseWriter, r *http.Request, keys []stream.Key, 
 		}
 		_ = control.SetWriteDeadline(time.Now().Add(s.Settings.SSEWriteTimeout))
 		data := entry.Data
-		if live {
+		if live && sharedFrames {
+			converted, ok := sharedStreamFrame(data, seq)
+			if !ok {
+				return nil
+			}
+			data = converted
+			seq++
+		} else if live {
 			data = stampFrame(data, seq)
 			seq++
 		} else if entry.ID != "" {
@@ -739,7 +839,15 @@ func (s *Server) sse(w http.ResponseWriter, r *http.Request, keys []stream.Key, 
 			_ = control.SetWriteDeadline(time.Now().Add(s.Settings.SSEWriteTimeout))
 			payload := ": keepalive\n\n"
 			if live {
-				payload = fmt.Sprintf("data: {\"type\":\"ping\",\"seq\":%d,\"ts\":%d}\n\n", seq, time.Now().UnixMilli())
+				ping, err := json.Marshal(protocol.PingFrame{
+					Type: protocol.PingFrameTypePing,
+					Seq:  int(seq),
+					Ts:   int(time.Now().UnixMilli()),
+				})
+				if err != nil {
+					return
+				}
+				payload = "data: " + string(ping) + "\n\n"
 				seq++
 			}
 			if _, err := io.WriteString(w, payload); err != nil {
@@ -773,13 +881,13 @@ func writeHello(
 	for _, key := range keys {
 		instruments = append(instruments, model.InstrumentID(key.Market, key.Symbol))
 	}
-	payload, err := json.Marshal(struct {
-		Type         string   `json:"type"`
-		Seq          int64    `json:"seq"`
-		Ts           int64    `json:"ts"`
-		Instruments  []string `json:"instruments"`
-		SnapshotSize int      `json:"snapshotSize"`
-	}{"hello", *seq, time.Now().UnixMilli(), instruments, snapshotSize})
+	payload, err := json.Marshal(protocol.HelloFrame{
+		Type:         protocol.HelloFrameTypeHello,
+		Seq:          int(*seq),
+		Ts:           int(time.Now().UnixMilli()),
+		Instruments:  instruments,
+		SnapshotSize: snapshotSize,
+	})
 	if err != nil {
 		return err
 	}
@@ -791,6 +899,111 @@ func writeHello(
 }
 
 // stampFrame 在流边界补齐连接级信封；帧内容由业务层生成，不在这里解释语义。
+// sharedStreamFrame 将共享流通道的业务帧规整为 Schema 定义的 StreamFrame。
+func sharedStreamFrame(data []byte, seq int64) ([]byte, bool) {
+	var raw struct {
+		Type         string       `json:"type"`
+		InstrumentID string       `json:"instrumentId"`
+		State        string       `json:"state"`
+		Bar          *model.Bar   `json:"bar"`
+		Bars         []model.Bar  `json:"bars"`
+		Quote        *model.Quote `json:"quote"`
+		Code         string       `json:"code"`
+		Message      string       `json:"message"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil || raw.InstrumentID == "" {
+		return nil, false
+	}
+	ts := int(time.Now().UnixMilli())
+	toStreamBar := func(bar model.Bar) protocol.StreamBar {
+		volume, turnover := bar.Volume, bar.Turnover
+		return protocol.StreamBar{
+			Timestamp: int(bar.Timestamp),
+			Open:      bar.Open,
+			High:      bar.High,
+			Low:       bar.Low,
+			Close:     bar.Close,
+			Volume:    &volume,
+			Turnover:  &turnover,
+		}
+	}
+	var frame any
+	switch raw.Type {
+	case "snapshot":
+		bars := make([]protocol.StreamBar, 0, len(raw.Bars))
+		for _, bar := range raw.Bars {
+			bars = append(bars, toStreamBar(bar))
+		}
+		frame = protocol.SnapshotFrame{
+			Type:         protocol.SnapshotFrameTypeSnapshot,
+			Seq:          int(seq),
+			Ts:           ts,
+			InstrumentId: raw.InstrumentID,
+			Bars:         bars,
+		}
+	case "bar", "forming", "closed":
+		if raw.Bar == nil {
+			return nil, false
+		}
+		state := raw.State
+		if raw.Type == "forming" || raw.Type == "closed" {
+			state = raw.Type
+		}
+		if state != "forming" && state != "closed" {
+			return nil, false
+		}
+		frame = protocol.BarFrame{
+			Type:         protocol.BarFrameTypeBar,
+			Seq:          int(seq),
+			Ts:           ts,
+			InstrumentId: raw.InstrumentID,
+			State:        protocol.BarFrameState(state),
+			Bar:          toStreamBar(*raw.Bar),
+		}
+	case "quote":
+		if raw.Quote == nil {
+			return nil, false
+		}
+		frame = protocol.QuoteFrame{
+			Type:         protocol.QuoteFrameTypeQuote,
+			Seq:          int(seq),
+			Ts:           ts,
+			InstrumentId: raw.InstrumentID,
+			Quote: protocol.StreamQuote{
+				Last:      raw.Quote.Last,
+				PrevClose: raw.Quote.PrevClose,
+				Timestamp: int(raw.Quote.Timestamp),
+			},
+		}
+	case "status":
+		status := protocol.StreamStatusUpstreamError
+		switch raw.Code {
+		case "CONNECTED":
+			status = protocol.StreamStatusLive
+		case "CONNECTING":
+			status = protocol.StreamStatusNoData
+		}
+		payload := protocol.StatusFrame{
+			Type:         protocol.StatusFrameTypeStatus,
+			Seq:          int(seq),
+			Ts:           ts,
+			InstrumentId: raw.InstrumentID,
+			Status:       status,
+		}
+		if raw.Message != "" {
+			payload.Detail = protocolStringPtr(raw.Message)
+		}
+		frame = payload
+	default:
+		return nil, false
+	}
+	out, err := json.Marshal(frame)
+	if err != nil {
+		return nil, false
+	}
+	return out, true
+}
+
 func stampFrame(data []byte, seq int64) []byte {
 	var payload map[string]json.RawMessage
 	if err := json.Unmarshal(data, &payload); err != nil {

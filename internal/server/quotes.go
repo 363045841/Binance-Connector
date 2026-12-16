@@ -43,6 +43,7 @@ func newQuoteProjection(basis map[string][]model.Bar) *quoteProjection {
 func (p *quoteProjection) mapEntry(entry stream.Entry) (stream.Entry, bool) {
 	var frame struct {
 		Type         string      `json:"type"`
+		State        string      `json:"state"`
 		InstrumentID string      `json:"instrumentId"`
 		Bar          *model.Bar  `json:"bar"`
 		Bars         []model.Bar `json:"bars"`
@@ -50,13 +51,14 @@ func (p *quoteProjection) mapEntry(entry stream.Entry) (stream.Entry, bool) {
 	if err := json.Unmarshal(entry.Data, &frame); err != nil || frame.InstrumentID == "" {
 		return entry, false
 	}
-	switch frame.Type {
-	case "snapshot":
+	switch {
+	case frame.Type == "snapshot":
 		// 快照只带最新一根时不能覆盖基准，按时间戳合并。
 		for _, bar := range frame.Bars {
 			p.upsert(frame.InstrumentID, bar)
 		}
-	case "forming", "closed":
+	case frame.Type == "bar" && (frame.State == "forming" || frame.State == "closed"),
+		frame.Type == "forming", frame.Type == "closed":
 		if frame.Bar == nil {
 			return entry, false
 		}
@@ -139,7 +141,7 @@ func (s *Server) liveQuotes(w http.ResponseWriter, r *http.Request) {
 	for i, instrument := range instruments {
 		keys[i] = stream.Key{Market: instrument.Market, Kind: "bars", Symbol: instrument.Symbol, Period: "D"}
 	}
-	s.sse(w, r, keys, newQuoteProjection(basis).mapEntry, true, 0)
+	s.sse(w, r, keys, newQuoteProjection(basis).mapEntry, true, 0, true)
 }
 
 // quoteBasis 在连接建立前确认每个品种的今收与昨收；不足两根时显式失败，

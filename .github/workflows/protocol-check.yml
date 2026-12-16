@@ -1,0 +1,36 @@
+name: Protocol Contract CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  protocol:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: 363045841/KLineChartQuant
+          ref: main
+          path: kmap-protocol
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 12
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26.13.0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - run: pnpm install --frozen-lockfile
+        working-directory: kmap-protocol
+      - run: node scripts/generate-protocol.mjs --check
+        env:
+          KMAP_PROTOCOL_GENERATOR: ${{ github.workspace }}/kmap-protocol/protocol/generate.mjs

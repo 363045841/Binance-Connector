@@ -124,25 +124,10 @@ func RequestID() string {
 	return hex.EncodeToString(b[:])
 }
 
-// envelope 是成功与失败共用的最外层结构。
-type envelope struct {
-	Data      any        `json:"data,omitempty"`
-	Error     *errorBody `json:"error,omitempty"`
-	RequestID string     `json:"requestId"`
-}
-
-// errorBody 是错误信封的唯一形状；retryable 与 retryAfterMs 是契约的一部分。
-type errorBody struct {
-	Code         Code   `json:"code"`
-	Message      string `json:"message"`
-	Retryable    bool   `json:"retryable"`
-	RetryAfterMs int64  `json:"retryAfterMs,omitempty"`
-}
-
-// WriteSuccess 写出成功响应。
+// WriteSuccess 写出协议成功响应。
 func WriteSuccess(w http.ResponseWriter, data any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	_ = json.NewEncoder(w).Encode(envelope{Data: data, RequestID: RequestID()})
+	_ = json.NewEncoder(w).Encode(SuccessEnvelope{Data: data, RequestId: RequestID()})
 }
 
 // WriteError 按错误码目录写出失败响应与可选的 Retry-After。
@@ -152,9 +137,15 @@ func WriteError(w http.ResponseWriter, err *Error) {
 		w.Header().Set("Retry-After", strconv.FormatInt(seconds, 10))
 	}
 	w.WriteHeader(err.Code.Status())
-	body := errorBody{Code: err.Code, Message: err.Message, Retryable: err.Code.Retryable()}
-	if err.RetryAfter > 0 {
-		body.RetryAfterMs = err.RetryAfter.Milliseconds()
+	retryable := err.Code.Retryable()
+	body := ErrorBody{
+		Code:      ProtocolErrorCode(err.Code),
+		Message:   err.Message,
+		Retryable: &retryable,
 	}
-	_ = json.NewEncoder(w).Encode(envelope{Error: &body, RequestID: RequestID()})
+	if err.RetryAfter > 0 {
+		ms := int(err.RetryAfter.Milliseconds())
+		body.RetryAfterMs = &ms
+	}
+	_ = json.NewEncoder(w).Encode(ErrorEnvelope{Error: body, RequestId: RequestID()})
 }
