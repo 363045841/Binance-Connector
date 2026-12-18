@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
-	"time"
 
 	"binanceconnector/internal/config"
 	"binanceconnector/internal/model"
@@ -270,46 +269,17 @@ type exchangeEntry struct {
 	}
 }
 
-// Instruments 返回市场的品种目录；目录缓存按市场隔离并小时级复用，
-// 首个上游错误不会写入缓存。永续按合约类别分类：加密永续与 TradFi 永续都进目录，
-// 会话与品种类别由 model.InstrumentClass 统一决定；季度合约与未登记的标的类型不进目录。
-func (c *Client) Instruments(ctx context.Context, market string) ([]model.Instrument, error) {
-	spec, ok := marketEndpoints(market)
-	if !ok {
-		return nil, fmt.Errorf("不支持的市场: %s", market)
-	}
-	slot, err := c.marketDirectory(market)
-	if err != nil {
-		return nil, err
-	}
-	slot.mu.Lock()
-	defer slot.mu.Unlock()
-	var raw struct {
-		Symbols []exchangeEntry
-	}
-	if time.Since(slot.at) < time.Hour && len(slot.bytes) > 0 {
-		if err := json.Unmarshal(slot.bytes, &raw); err != nil {
-			return nil, err
-		}
-	} else {
-		query := url.Values{}
-		if market == model.MarketSpot {
-			query.Set("showPermissionSets", "false")
-		}
-		if err := c.get(ctx, market, config.EndpointREST, spec.exchangeInfo, query, spec.exchangeCost, false, &raw); err != nil {
-			return nil, err
-		}
-		slot.bytes, _ = json.Marshal(raw)
-		slot.at = time.Now()
-	}
-	result := make([]model.Instrument, 0, len(raw.Symbols))
-	for _, s := range raw.Symbols {
+// buildCatalog 把交易所目录条目归一化为内部品种模型；解析失败整批失败，不缓存半成品。
+// 永续按合约类别分类：加密永续与 TradFi 永续都进目录，会话与类别由 model.InstrumentClass 决定；
+// 季度合约与未登记的标的类型不进目录。
+func buildCatalog(market string, symbols []exchangeEntry) ([]model.Instrument, error) {
+	result := make([]model.Instrument, 0, len(symbols))
+	for _, s := range symbols {
 		if s.Status != "TRADING" {
 			continue
 		}
 		marketModelID, instrumentType := model.MarketModelSpot, model.InstrumentTypeCrypto
 		if market == model.MarketPerp {
-			// 永续目录按合约类别分类；未登记的组合（季度合约、未知标的类型）不进目录。
 			var ok bool
 			marketModelID, instrumentType, ok = model.InstrumentClass(s.ContractType, s.UnderlyingType)
 			if !ok {
@@ -322,12 +292,14 @@ func (c *Client) Instruments(ctx context.Context, market string) ([]model.Instru
 		tick, lot := 0.0, 0.0
 		for _, f := range s.Filters {
 			if f.Type == "PRICE_FILTER" {
+				var err error
 				tick, err = model.Number(f.Tick)
 				if err != nil {
 					return nil, err
 				}
 			}
 			if f.Type == "LOT_SIZE" {
+				var err error
 				lot, err = model.Number(f.Step)
 				if err != nil {
 					return nil, err

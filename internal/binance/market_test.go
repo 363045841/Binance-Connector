@@ -29,7 +29,6 @@ func settingsForTest(t *testing.T) config.Settings {
 	}
 	s.CacheDir = t.TempDir()
 	s.LimitState = ""
-	s.Proxy = config.ProxyOff
 	return s
 }
 

@@ -28,7 +28,7 @@ binance:<market>:<SYMBOL>      例如 binance:spot:BTCUSDT / binance:perp:BTCUSD
 # 依赖（gorilla/websocket）
 go mod download
 
-# 运行（默认代理 127.0.0.1:6666）
+# 运行（默认监听 127.0.0.1:8091）
 go run ./cmd/binance-connector
 
 # 构建
@@ -37,7 +37,7 @@ go build -o bin/binance-connector.exe ./cmd/binance-connector
 # 测试（不依赖外网）
 go test -race ./...
 
-# 真实 Binance 连通性验证（需代理可用）
+# 真实 Binance 连通性验证（网络可直连或已按控制面配置代理）
 $env:BINANCE_LIVE_TEST='1'; go test ./internal/binance -run '^TestLive' -v
 ```
 
@@ -59,7 +59,6 @@ $env:BINANCE_LIVE_TEST='1'; go test ./internal/binance -run '^TestLive' -v
 | `BINANCE_CACHE_DIR` | `data/archives` | 归档缓存目录 |
 | `BINANCE_API_KEY` | 空 | 仅现货 `historicalTrades` 可能用到 |
 | `BINANCE_ALLOWED_ORIGINS` | 空 | loopback 之外额外放行的浏览器来源，逗号分隔（如 `https://363045841.github.io`） |
-| `BINANCE_PROXY` | `HTTP(S)_PROXY` → `http://127.0.0.1:6666` | HTTP 与 WS 共用；设为 `direct` 表示直连 |
 | `BINANCE_INTERACTIVE_TIMEOUT` | `10s` | 交互请求预算（K 线、成交页、盘口、探针） |
 | `BINANCE_RANGE_TIMEOUT` | `90s` | 范围请求预算（`trades/range`、`footprint/range`） |
 | `BINANCE_ARCHIVE_TIMEOUT` | `5m` | 归档请求预算（下载与读取） |
@@ -83,8 +82,10 @@ $env:BINANCE_LIVE_TEST='1'; go test ./internal/binance -run '^TestLive' -v
 | `BINANCE_CATCHUP_PAGES` | `20` | 断线回补最大分页 |
 | `BINANCE_MAX_BOOK_LEVELS` | `50000` | 已知盘口档位上限 |
 
-**代理说明**：`data-api.binance.vision` 通常可直连；`api.binance.com`（`historicalTrades`）
-在部分网络需要代理。默认走 `127.0.0.1:6666`，如需直连设 `BINANCE_PROXY=direct`。
+**代理说明**：出站网络配置由 Connector 自己持有，持久化在数据根目录的 `network.json`
+（缺省为 `direct` 直连；`environment` 读取标准 `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY`）。可通过前端数据源面板
+或控制接口配置：`GET/PUT /api/v2/connector/network`、`POST /api/v2/connector/network/test`
+（仅 loopback 可访问）；不再读取 `BINANCE_PROXY`，也不内置任何代理地址或端口。
 
 ## 预算与重试
 
@@ -144,7 +145,7 @@ SSE 流不设总预算：它的生命周期由连接本身决定；断线重连�
 
 ```
 cmd/binance-connector/   — 启动入口
-internal/config/         — 配置读取与校验（含代理与预算档位）
+internal/network/        — 出站网络配置、代理解析与本地控制面
 internal/protocol/       — v2 契约：版本、错误码目录、信封
 internal/budget/         — 请求预算与进程级重试令牌桶
 internal/model/          — v2 契约（Bar/Trade/Level/Frame/Instrument）

@@ -14,7 +14,7 @@ func TestCatalogComplete(t *testing.T) {
 	codes := []Code{
 		InvalidRequest, UnsupportedCapability, RateLimited, AccessDenied,
 		ArchiveUnavailable, ReplayGap, TradeGap, UpstreamUnavailable,
-		Timeout, ResourceExhausted, NotFound, StreamCapacity,
+		Timeout, ResourceExhausted, NotFound, StreamCapacity, Internal,
 	}
 	catalog := Catalog()
 	if len(catalog) != len(codes) {

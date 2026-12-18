@@ -20,6 +20,7 @@ import (
 	"binanceconnector/internal/budget"
 	"binanceconnector/internal/config"
 	"binanceconnector/internal/model"
+	"binanceconnector/internal/network"
 	"binanceconnector/internal/protocol"
 	"binanceconnector/internal/stream"
 )
@@ -44,6 +45,7 @@ type MarketData interface {
 	ReadArchiveTrades(ctx context.Context, filename, market, date string, emit func(model.Trade) error) error
 	Run(ctx context.Context, key stream.Key, topic *stream.Topic)
 	Close()
+	TestNetwork(ctx context.Context, cfg network.Config) protocol.ConnectorNetworkTestResult
 }
 
 // Server 持有依赖与路由；关闭流资源与 HTTP 监听分别由 main 编排。
@@ -79,7 +81,15 @@ func New(c MarketData, s config.Settings) *Server {
 		failure(w, protocol.NotFound, "接口不存在或请求方法不匹配")
 	})
 	// 预算是唯一时钟，包在日志外层；CORS 拒绝与兜底 404 同样受预算与日志覆盖。
-	server.handler = server.budget(failureLogger(server.cors(mux)))
+	dataHandler := server.budget(failureLogger(server.cors(mux)))
+	control := network.NewHandler(s.Network, c.TestNetwork)
+	server.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/v2/connector/") {
+			control.ServeHTTP(w, r)
+			return
+		}
+		dataHandler.ServeHTTP(w, r)
+	})
 	return server
 }
 

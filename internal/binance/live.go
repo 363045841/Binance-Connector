@@ -54,7 +54,7 @@ func (c *Client) connect(ctx context.Context, market, kind, name string) (*socke
 	if err != nil {
 		return nil, err
 	}
-	dialer := websocket.Dialer{Proxy: ProxyFunc(c.Settings), HandshakeTimeout: c.Settings.ConnectTimeout}
+	dialer := websocket.Dialer{Proxy: c.Settings.Network.Resolver().ProxyFunc(), HandshakeTimeout: c.Settings.ConnectTimeout}
 	conn, resp, err := dialer.DialContext(ctx, strings.TrimRight(settings.WS, "/")+prefix+name, nil)
 	if err != nil && resp != nil && resp.Body != nil {
 		resp.Body.Close()

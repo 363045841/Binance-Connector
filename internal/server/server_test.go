@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -63,13 +64,12 @@ func TestUpstreamErrorMapping(t *testing.T) {
 // apiSettings 使用正式配置，仅替换测试监听和归档目录。
 func apiSettings(t *testing.T) config.Settings {
 	t.Helper()
+	t.Setenv("BINANCE_CACHE_DIR", filepath.Join(t.TempDir(), "archives"))
 	s, err := config.Load()
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.CacheDir = t.TempDir()
 	s.LimitState = ""
-	s.Proxy = config.ProxyOff
 	return s
 }
 

@@ -12,6 +12,7 @@ import (
 
 	"binanceconnector/internal/budget"
 	"binanceconnector/internal/model"
+	"binanceconnector/internal/network"
 )
 
 // Endpoint 是市场内可能分属不同宿主的端点族；现货的历史成交与归档在独立域名。
@@ -46,9 +47,13 @@ func (m MarketSettings) Base(endpoint Endpoint) string {
 // Connect/Header/Sync 是传输层快速失败守卫，SSE/WS 各自有独立的流超时。
 // 不再提供“每次尝试总超时”，避免重试与超时相乘。
 type Settings struct {
-	Address                 string
-	Markets                 map[string]MarketSettings
-	CacheDir, APIKey, Proxy string
+	Address          string
+	Markets          map[string]MarketSettings
+	CacheDir, APIKey string
+	// DataRoot 是 network.json 的所在目录；缺省由 CacheDir 的父目录派生。
+	DataRoot string
+	// Network 是出站网络配置的唯一所有者，由 Load 从 network.json 创建。
+	Network *network.Manager
 	// LimitState 是权重窗口与冷却的持久化文件；空串表示只保存在内存。
 	LimitState      string
 	Budgets         budget.Limits
@@ -72,9 +77,6 @@ type Settings struct {
 	AllowedOrigins []string
 }
 
-// ProxyOff 表示显式直连；BINANCE_PROXY 设为该值时忽略默认代理。
-const ProxyOff = "direct"
-
 // defaultLimitStatePath 把账本放在归档缓存的同级目录：
 // 桌面端传 userData/binance/archives，账本落在 userData/binance/rate-limit.json，
 // 不依赖可能被清理工具删除的系统缓存目录。
@@ -82,7 +84,7 @@ func defaultLimitStatePath(cacheDir string) string {
 	return filepath.Join(filepath.Dir(cacheDir), "rate-limit.json")
 }
 
-// Load 从环境读取配置，缺省仅监听本机；代理默认对齐同仓库本地转发端口。
+// Load 从环境读取配置，缺省仅监听本机；出站代理由数据根 network.json 决定。
 func Load() (Settings, error) {
 	s := Settings{
 		Address: text("BINANCE_LISTEN", "127.0.0.1:8091"),
@@ -103,8 +105,13 @@ func Load() (Settings, error) {
 			},
 		},
 		CacheDir: text("BINANCE_CACHE_DIR", "data/archives"), APIKey: os.Getenv("BINANCE_API_KEY"),
-		Proxy: text("BINANCE_PROXY", text("HTTPS_PROXY", text("HTTP_PROXY", "http://127.0.0.1:6666"))),
 	}
+	s.DataRoot = filepath.Dir(s.CacheDir)
+	manager, err := network.OpenManager(s.DataRoot, os.Getenv)
+	if err != nil {
+		return s, err
+	}
+	s.Network = manager
 	s.LimitState = explicitEnv("BINANCE_LIMIT_STATE", defaultLimitStatePath(s.CacheDir))
 	origins, err := parseOrigins("BINANCE_ALLOWED_ORIGINS")
 	if err != nil {
@@ -201,12 +208,6 @@ func Load() (Settings, error) {
 	}
 	if s.SnapshotLimit > 5000 || s.MaxBookLevels < 2*s.SnapshotLimit || s.ReconnectMax < s.ReconnectMin {
 		return s, fmt.Errorf("盘口快照最多 5000 档，重连最大间隔不能小于最小间隔")
-	}
-	if s.Proxy != "" && s.Proxy != ProxyOff {
-		u, err := url.Parse(s.Proxy)
-		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "socks5") {
-			return s, fmt.Errorf("BINANCE_PROXY 必须是可用的 http/https/socks5 代理，或 %s", ProxyOff)
-		}
 	}
 	return s, nil
 }

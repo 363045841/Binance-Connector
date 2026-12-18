@@ -29,24 +29,21 @@ import (
 // 重试只针对连接建立/复用失败：固定上限、全抖动，绝不重试超时或 4xx。
 const retryBaseDelay = 150 * time.Millisecond
 
-// Client 共用 HTTP Transport，按市场各自维护目录缓存；权重预算交给 limit.Limiter。
-// 目录、历史文件与文档缓存都有独立生命周期，互不干扰。
+// Client 共用 HTTP Transport 与市场目录快照；目录刷新在后台独立预算执行，
+// 请求路径只读取不可变快照，不把目录下载耗时计入用户请求预算。
 type Client struct {
 	Settings    config.Settings
 	HTTP        *http.Client
 	limits      *limit.Limiter
 	retries     *budget.RetryBudget
-	cacheMu     sync.Mutex
-	cache       map[string]*directory
+	catalogs    map[string]*catalogState
+	catalogOnce sync.Once
+	now         func() time.Time
+	catalogTTL  time.Duration
+	rootCtx     context.Context
+	cancelRoot  context.CancelFunc
 	archiveMu   sync.Mutex
 	archiveJobs map[string]chan struct{}
-}
-
-// directory 是单个市场的品种目录缓存，永续与现货互不覆盖。
-type directory struct {
-	mu    sync.Mutex
-	bytes []byte
-	at    time.Time
 }
 
 // New 创建支持配置代理的客户端；store 为 nil 时不持久化限流状态。
@@ -54,39 +51,33 @@ type directory struct {
 func New(s config.Settings, store limit.Store) *Client {
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.MaxIdleConnsPerHost = 16
-	t.Proxy = ProxyFunc(s)
+	t.Proxy = s.Network.Resolver().ProxyFunc()
 	t.DialContext = (&net.Dialer{Timeout: s.ConnectTimeout, KeepAlive: 30 * time.Second}).DialContext
 	t.TLSHandshakeTimeout = s.ConnectTimeout
 	t.ResponseHeaderTimeout = s.HeaderTimeout
 	t.ExpectContinueTimeout = time.Second
+	rootCtx, cancelRoot := context.WithCancel(context.Background())
 	c := &Client{
 		Settings:    s,
 		HTTP:        &http.Client{Transport: t},
 		limits:      limit.New(store),
 		retries:     budget.NewRetryBudget(),
-		cache:       make(map[string]*directory),
+		catalogs:    make(map[string]*catalogState),
+		now:         time.Now,
+		catalogTTL:  catalogRefreshTTL,
+		rootCtx:     rootCtx,
+		cancelRoot:  cancelRoot,
 		archiveJobs: make(map[string]chan struct{}),
 	}
 	for _, market := range model.Markets() {
-		c.cache[market] = &directory{}
+		c.catalogs[market] = &catalogState{}
 	}
 	return c
 }
 
-// ProxyFunc 返回 HTTP 与 WebSocket 共用的代理选择函数；ProxyOff 表示直连。
-func ProxyFunc(s config.Settings) func(*http.Request) (*url.URL, error) {
-	if s.Proxy == "" || s.Proxy == config.ProxyOff {
-		return nil
-	}
-	u, err := url.Parse(s.Proxy)
-	if err != nil {
-		return nil
-	}
-	return http.ProxyURL(u)
-}
-
-// Close 冲刷限流状态并释放空闲连接。
+// Close 停止后台目录刷新，冲刷限流状态并释放空闲连接。
 func (c *Client) Close() {
+	c.cancelRoot()
 	c.HTTP.CloseIdleConnections()
 	if err := c.limits.Flush(); err != nil {
 		slog.Warn("限流状态冲刷失败", "error", err)
@@ -100,18 +91,6 @@ func (c *Client) market(market string) (config.MarketSettings, error) {
 		return config.MarketSettings{}, protocol.Newf(protocol.InvalidRequest, "不支持的市场: %s", market)
 	}
 	return settings, nil
-}
-
-// marketDirectory 返回市场对应的目录缓存槽。
-func (c *Client) marketDirectory(market string) (*directory, error) {
-	if !model.ValidMarket(market) {
-		return nil, protocol.Newf(protocol.InvalidRequest, "不支持的市场: %s", market)
-	}
-	slot, ok := c.cache[market]
-	if !ok {
-		return nil, protocol.Newf(protocol.InvalidRequest, "缺少市场目录缓存: %s", market)
-	}
-	return slot, nil
 }
 
 // Sleep 提供可取消等待，关闭服务不遗留重连 goroutine。

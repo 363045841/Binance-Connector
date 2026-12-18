@@ -12,7 +12,7 @@ go run ./cmd/binance-connector          # 默认 127.0.0.1:8091
 go test -race ./...                     # 不依赖外网
 go vet ./...
 
-# 真实 Binance 验证（需代理 127.0.0.1:6666 可用）
+# 真实 Binance 验证（网络可达时）
 $env:BINANCE_LIVE_TEST='1'; go test ./internal/binance -run '^TestLive' -v
 ```
 
@@ -41,7 +41,8 @@ $env:BINANCE_LIVE_TEST='1'; go test ./internal/binance -run '^TestLive' -v
 
 | 包 | 职责 |
 |---|---|
-| `internal/config` | 配置与校验：按市场分组的 REST/历史/WS/归档地址与权重预算（含 `BINANCE_PROXY`，默认 `127.0.0.1:6666`）与请求预算档位 |
+| `internal/network` | 出站网络配置唯一所有者：`network.json` 持久化、环境变量/手动代理解析、控制面 `/api/v2/connector/network` |
+| `internal/config` | 配置与校验：按市场分组的 REST/历史/WS/归档地址、权重预算与请求预算档位 |
 | `internal/protocol` | 对外契约唯一来源：协议版本、错误码目录（状态 + 可重试性）、成功/失败信封 |
 | `internal/budget` | 请求预算与进程级重试令牌桶；全仓库唯一的定时者 |
 | `internal/model` | v2 契约：`Bar` / `Trade` / `Level` / `Frame` / `Instrument` / `Funding` / `OpenInterest`，以及市场与品种 ID 的唯一定义（`markets.go`）、合约类别到会话与品种类别的映射（`contracts.go`） |

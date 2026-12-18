@@ -32,6 +32,7 @@ const (
 	ResourceExhausted     Code = "RESOURCE_EXHAUSTED"
 	NotFound              Code = "NOT_FOUND"
 	StreamCapacity        Code = "STREAM_CAPACITY"
+	Internal              Code = "INTERNAL"
 )
 
 // Meta 是每个错误码的唯一元数据：HTTP 状态码与“调用方是否还能再试这一跳”。
@@ -56,6 +57,7 @@ var catalog = map[Code]Meta{
 	ResourceExhausted:     {Status: http.StatusUnprocessableEntity, Retryable: false},
 	NotFound:              {Status: http.StatusNotFound, Retryable: false},
 	StreamCapacity:        {Status: http.StatusServiceUnavailable, Retryable: true},
+	Internal:              {Status: http.StatusInternalServerError, Retryable: false},
 }
 
 // Status 返回错误码对应的 HTTP 状态码；未登记的码视为内部错误。
