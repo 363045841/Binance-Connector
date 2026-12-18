@@ -26,3 +26,23 @@ func TestPeriod240IsFourHours(t *testing.T) {
 		t.Fatalf("period 240 必须映射为 4h，实际 %q", got)
 	}
 }
+
+// TestPeriodNamesDeriveFromMapping 确认能力声明与请求翻译表完全同源，防止声明支持但请求漏映射。
+func TestPeriodNamesDeriveFromMapping(t *testing.T) {
+	if len(PeriodNames) != len(Periods) {
+		t.Fatalf("声明周期数 %d 与翻译表键数 %d 不一致", len(PeriodNames), len(Periods))
+	}
+	seen := make(map[string]bool, len(PeriodNames))
+	for _, period := range PeriodNames {
+		if seen[period] {
+			t.Errorf("能力声明重复周期 %q", period)
+		}
+		seen[period] = true
+		if _, ok := Periods[period]; !ok {
+			t.Errorf("能力声明周期 %q 没有对应 Binance interval", period)
+		}
+	}
+	if len(seen) != len(Periods) {
+		t.Fatalf("能力声明只覆盖了翻译表的部分周期")
+	}
+}

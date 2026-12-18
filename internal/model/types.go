@@ -10,9 +10,48 @@ import (
 
 const SourceID = "binance"
 
-// Periods 映射图表标准周期到 Binance 原生 UTC 周期。
-var Periods = map[string]string{"1": "1m", "5": "5m", "15": "15m", "30": "30m", "60": "1h", "240": "4h", "D": "1d", "W": "1w", "M": "1M"}
-var PeriodNames = []string{"1", "5", "15", "30", "60", "240", "D", "W", "M"}
+// periodMapping 是周期翻译表的唯一条目：规范周期与 Binance 原生 interval 一一对应。
+type periodMapping struct {
+	period   string
+	interval string
+}
+
+// periodMappings 是唯一周期事实来源，按规范周期由细到粗排列；能力声明和请求映射都从它派生。
+var periodMappings = []periodMapping{
+	{"1", "1m"},
+	{"3", "3m"},
+	{"5", "5m"},
+	{"15", "15m"},
+	{"30", "30m"},
+	{"60", "1h"},
+	{"120", "2h"},
+	{"240", "4h"},
+	{"360", "6h"},
+	{"480", "8h"},
+	{"720", "12h"},
+	{"D", "1d"},
+	{"3D", "3d"},
+	{"W", "1w"},
+	{"M", "1M"},
+}
+
+// Periods 是 periodMappings 的只读索引；请求路径通过它把规范周期转换为 Binance interval。
+var Periods = func() map[string]string {
+	periods := make(map[string]string, len(periodMappings))
+	for _, mapping := range periodMappings {
+		periods[mapping.period] = mapping.interval
+	}
+	return periods
+}()
+
+// PeriodNames 是由同一张翻译表派生的能力声明顺序，禁止再单独维护周期字面量列表。
+var PeriodNames = func() []string {
+	names := make([]string, 0, len(periodMappings))
+	for _, mapping := range periodMappings {
+		names = append(names, mapping.period)
+	}
+	return names
+}()
 
 // Bar 为图表 v2 数值 K 线，volume 使用基础资产数量。
 type Bar struct {
