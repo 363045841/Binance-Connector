@@ -156,7 +156,6 @@ type Instrument struct {
 	Currency       string            `json:"currency"`
 	TickSize       float64           `json:"tickSize"`
 	LotSize        float64           `json:"lotSize"`
-	ProviderRef    map[string]string `json:"providerRef"`
 	Capabilities   map[string]any    `json:"capabilities"`
 }
 

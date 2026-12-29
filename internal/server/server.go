@@ -226,21 +226,14 @@ func decode(w http.ResponseWriter, r *http.Request, dst any) bool {
 	return true
 }
 
-// resolveInstrument 校验来源与协议品种引用，市场只由稳定 ID 前缀决定；
-// providerRef 若出现必须与 ID 一致，不是第二套真相。
-func resolveInstrument(source string, instrument protocol.InstrumentReference) (market, symbol string, err error) {
+// resolveInstrument 校验来源与协议稳定品种 ID，市场与代码只由 ID 解码。
+func resolveInstrument(source, instrumentID string) (market, symbol string, err error) {
 	if source != model.SourceID {
 		return "", "", fmt.Errorf("sourceId 必须为 binance")
 	}
-	market, symbol, ok := model.SymbolFromInstrumentID(instrument.Id)
+	market, symbol, ok := model.SymbolFromInstrumentID(instrumentID)
 	if !ok {
-		return "", "", fmt.Errorf("instrument.id 必须为 binance:spot:<symbol> 或 binance:perp:<symbol>")
-	}
-	if raw, ok := instrument.ProviderRef["market"]; ok && raw != market {
-		return "", "", fmt.Errorf("providerRef.market 与 instrument.id 的市场不一致")
-	}
-	if value, ok := instrument.ProviderRef["symbol"]; ok && value != symbol {
-		return "", "", fmt.Errorf("providerRef.symbol 与 symbol 不一致")
+		return "", "", fmt.Errorf("instrumentId 必须为 binance:spot:<symbol> 或 binance:perp:<symbol>")
 	}
 	return market, symbol, nil
 }
@@ -260,31 +253,29 @@ func protocolSourceCapabilities() protocol.SourceCapabilities {
 	}
 	return protocol.SourceCapabilities{
 		InstrumentTypes: instrumentTypes,
-		Bars: &protocol.BarCapability{
-			Periods:     periods,
-			Adjustments: []protocol.KLineAdjustment{protocol.KLineAdjustmentNone},
+		Aggregations:    []protocol.BarAggregation{protocol.BarAggregationOriginal},
+		Capabilities: protocol.Capabilities{
+			Bars: &protocol.BarCapability{
+				Periods:     periods,
+				Adjustments: []protocol.KLineAdjustment{protocol.KLineAdjustmentNone},
+			},
+			Footprint: &protocol.FootprintCapability{History: true, Live: true},
 		},
-		Aggregations: []protocol.BarAggregation{protocol.BarAggregationOriginal},
-		LiveBars:     true,
-		TimeShare:    false,
-		Footprint:    &protocol.FootprintCapability{History: true, Live: true},
 	}
 }
 
 // protocolInstrumentCapabilities 构造协议生成的品种级能力声明。
-func protocolInstrumentCapabilities() protocol.InstrumentCapabilities {
+func protocolInstrumentCapabilities() protocol.Capabilities {
 	periods := make([]protocol.KLinePeriod, 0, len(model.PeriodNames))
 	for _, period := range model.PeriodNames {
 		periods = append(periods, protocol.KLinePeriod(period))
 	}
-	return protocol.InstrumentCapabilities{
-		Bars: protocol.BarCapability{
+	return protocol.Capabilities{
+		Bars: &protocol.BarCapability{
 			Periods:     periods,
 			Adjustments: []protocol.KLineAdjustment{protocol.KLineAdjustmentNone},
 		},
-		TradingCalendar: false,
-		TimeShare:       false,
-		Footprint:       &protocol.FootprintCapability{History: true, Live: true},
+		Footprint: &protocol.FootprintCapability{History: true, Live: true},
 	}
 }
 
@@ -315,10 +306,6 @@ func protocolInstrument(item model.Instrument) protocol.InstrumentDescriptor {
 	currency := item.Currency
 	tick, lot := item.TickSize, item.LotSize
 	volumeUnit := protocol.VolumeUnit("baseAsset")
-	ref := make(protocol.ProviderRef, len(item.ProviderRef))
-	for key, value := range item.ProviderRef {
-		ref[key] = value
-	}
 	return protocol.InstrumentDescriptor{
 		Id:             item.ID,
 		SourceId:       item.SourceID,
@@ -331,7 +318,6 @@ func protocolInstrument(item model.Instrument) protocol.InstrumentDescriptor {
 		TickSize:       &tick,
 		LotSize:        &lot,
 		VolumeUnit:     &volumeUnit,
-		ProviderRef:    ref,
 		Capabilities:   protocolInstrumentCapabilities(),
 	}
 }
@@ -444,7 +430,7 @@ func (s *Server) bars(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	market, symbol, err := resolveInstrument(body.SourceId, body.Instrument)
+	market, symbol, err := resolveInstrument(body.SourceId, body.InstrumentId)
 	if err != nil {
 		failure(w, protocol.InvalidRequest, err.Error())
 		return
@@ -486,18 +472,18 @@ func (s *Server) bars(w http.ResponseWriter, r *http.Request) {
 // trades 获取有界成交批次，raw 的游标是 tradeId，aggregated 的游标是 aggTradeId。
 func (s *Server) trades(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		SourceID   string                       `json:"sourceId"`
-		Instrument protocol.InstrumentReference `json:"instrument"`
-		Kind       string                       `json:"kind"`
-		Limit      int                          `json:"limit"`
-		FromID     *string                      `json:"fromId,omitempty"`
-		Start      *int64                       `json:"startTime,omitempty"`
-		End        *int64                       `json:"endTime,omitempty"`
+		SourceID     string  `json:"sourceId"`
+		InstrumentId string  `json:"instrumentId"`
+		Kind         string  `json:"kind"`
+		Limit        int     `json:"limit"`
+		FromID       *string `json:"fromId,omitempty"`
+		Start        *int64  `json:"startTime,omitempty"`
+		End          *int64  `json:"endTime,omitempty"`
 	}
 	if !decode(w, r, &body) {
 		return
 	}
-	market, symbol, err := resolveInstrument(body.SourceID, body.Instrument)
+	market, symbol, err := resolveInstrument(body.SourceID, body.InstrumentId)
 	if err != nil {
 		failure(w, protocol.InvalidRequest, err.Error())
 		return
@@ -555,7 +541,7 @@ func (s *Server) trades(w http.ResponseWriter, r *http.Request) {
 		id, _ := strconv.ParseInt(items[len(items)-1].TradeID, 10, 64)
 		next = strconv.FormatInt(id+1, 10)
 	}
-	success(w, map[string]any{"sourceId": model.SourceID, "instrumentId": body.Instrument.Id, "market": market, "kind": body.Kind, "volumeUnit": "baseAsset", "items": items, "nextFromId": next, "coverage": map[string]any{"status": "page", "completeRange": false}})
+	success(w, map[string]any{"sourceId": model.SourceID, "instrumentId": body.InstrumentId, "market": market, "kind": body.Kind, "volumeUnit": "baseAsset", "items": items, "nextFromId": next, "coverage": map[string]any{"status": "page", "completeRange": false}})
 }
 
 // queryMarket 解析单品种端点上的市场参数；缺省为现货，未知市场直接拒绝。
@@ -574,15 +560,15 @@ func queryMarket(w http.ResponseWriter, r *http.Request) (string, bool) {
 // tradeRange 返回具有确定覆盖边界的原始成交，失败时不发布半份统计数据。
 func (s *Server) tradeRange(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		SourceID   string                       `json:"sourceId"`
-		Instrument protocol.InstrumentReference `json:"instrument"`
-		From       int64                        `json:"from"`
-		To         int64                        `json:"to"`
+		SourceID     string `json:"sourceId"`
+		InstrumentId string `json:"instrumentId"`
+		From         int64  `json:"from"`
+		To           int64  `json:"to"`
 	}
 	if !decode(w, r, &body) {
 		return
 	}
-	market, symbol, err := resolveInstrument(body.SourceID, body.Instrument)
+	market, symbol, err := resolveInstrument(body.SourceID, body.InstrumentId)
 	if err != nil {
 		failure(w, protocol.InvalidRequest, err.Error())
 		return
@@ -606,7 +592,7 @@ func (s *Server) footprintRange(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	market, symbol, err := resolveInstrument(body.SourceId, body.Instrument)
+	market, symbol, err := resolveInstrument(body.SourceId, body.InstrumentId)
 	if err != nil {
 		failure(w, protocol.InvalidRequest, err.Error())
 		return
@@ -925,9 +911,9 @@ func sharedStreamFrame(data []byte, seq int64) ([]byte, bool) {
 		return nil, false
 	}
 	ts := int(time.Now().UnixMilli())
-	toStreamBar := func(bar model.Bar) protocol.StreamBar {
+	toStreamBar := func(bar model.Bar) protocol.Bar {
 		volume, turnover := bar.Volume, bar.Turnover
-		return protocol.StreamBar{
+		return protocol.Bar{
 			Timestamp: int(bar.Timestamp),
 			Open:      bar.Open,
 			High:      bar.High,
@@ -940,7 +926,7 @@ func sharedStreamFrame(data []byte, seq int64) ([]byte, bool) {
 	var frame any
 	switch raw.Type {
 	case "snapshot":
-		bars := make([]protocol.StreamBar, 0, len(raw.Bars))
+		bars := make([]protocol.Bar, 0, len(raw.Bars))
 		for _, bar := range raw.Bars {
 			bars = append(bars, toStreamBar(bar))
 		}

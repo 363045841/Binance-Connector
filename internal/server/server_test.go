@@ -91,7 +91,7 @@ func TestValidationAndCapabilities(t *testing.T) {
 	for _, tc := range []struct {
 		method, path, body string
 		status             int
-	}{{"GET", "/health", "", 200}, {"POST", prefix + "/trades", `{"sourceId":"binance","instrument":{"id":"binance:spot:BTCUSDT","symbol":"BTCUSDT","providerRef":{"market":"usdm"}},"limit":10}`, 400}, {"POST", prefix + "/bars", `{"sourceId":"binance","instrument":{"id":"binance:spot:BTCUSDT","symbol":"BTCUSDT"},"period":"quarterly","limit":10}`, 400}, {"GET", prefix + "/sources/binance/trades/stream?symbol=BTCUSDT%2Fbad", "", 400}, {"GET", prefix + "/sources/binance/trades/archive?symbol=BTCUSDT&date=bad", "", 400}, {"GET", prefix + "/sources/binance/funding?symbol=BTCUSDT", "", 400}, {"GET", prefix + "/sources/binance/open-interest?symbol=BTCUSDT", "", 400}} {
+	}{{"GET", "/health", "", 200}, {"POST", prefix + "/trades", `{"sourceId":"binance","instrumentId":"binance:usdm:BTCUSDT","limit":10}`, 400}, {"POST", prefix + "/bars", `{"sourceId":"binance","instrumentId":"binance:spot:BTCUSDT","period":"quarterly","limit":10}`, 400}, {"GET", prefix + "/sources/binance/trades/stream?symbol=BTCUSDT%2Fbad", "", 400}, {"GET", prefix + "/sources/binance/trades/archive?symbol=BTCUSDT&date=bad", "", 400}, {"GET", prefix + "/sources/binance/funding?symbol=BTCUSDT", "", 400}, {"GET", prefix + "/sources/binance/open-interest?symbol=BTCUSDT", "", 400}} {
 		t.Run(tc.path, func(t *testing.T) {
 			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
 			w := httptest.NewRecorder()
@@ -114,22 +114,22 @@ func TestValidationAndCapabilities(t *testing.T) {
 func TestInstrumentMarketResolution(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
-		input    protocol.InstrumentReference
+		input    string
 		wantMark string
 		wantErr  bool
 	}{
-		{"现货", protocol.InstrumentReference{Id: "binance:spot:BTCUSDT", ProviderRef: protocol.ProviderRef{"market": "spot", "symbol": "BTCUSDT"}}, model.MarketSpot, false},
-		{"永续", protocol.InstrumentReference{Id: "binance:perp:BTCUSDT", ProviderRef: protocol.ProviderRef{"market": "perp", "symbol": "BTCUSDT"}}, model.MarketPerp, false},
-		{"缺 ID", protocol.InstrumentReference{ProviderRef: protocol.ProviderRef{"symbol": "BTCUSDT"}}, "", true},
-		{"未知市场", protocol.InstrumentReference{Id: "binance:usdm:BTCUSDT", ProviderRef: protocol.ProviderRef{"market": "usdm"}}, "", true},
-		{"providerRef.market 不一致", protocol.InstrumentReference{Id: "binance:spot:BTCUSDT", ProviderRef: protocol.ProviderRef{"market": "perp"}}, "", true},
-		{"providerRef.symbol 不一致", protocol.InstrumentReference{Id: "binance:perp:BTCUSDT", ProviderRef: protocol.ProviderRef{"symbol": "ETHUSDT"}}, "", true},
+		{"现货", "binance:spot:BTCUSDT", model.MarketSpot, false},
+		{"永续", "binance:perp:BTCUSDT", model.MarketPerp, false},
+		{"缺 ID", "", "", true},
+		{"未知市场", "binance:usdm:BTCUSDT", "", true},
+		{"缺市场", "binance:BTCUSDT", "", true},
+		{"缺代码", "binance:spot:", "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			market, _, err := resolveInstrument("binance", tc.input)
 			if tc.wantErr {
 				if err == nil {
-					t.Fatalf("应拒绝: %+v", tc.input)
+					t.Fatalf("应拒绝: %q", tc.input)
 				}
 				return
 			}
@@ -359,7 +359,7 @@ func TestBarsLocalRateLimit(t *testing.T) {
 	})
 	api := New(binance.New(s, nil), s)
 	defer api.Close()
-	body := `{"sourceId":"binance","instrument":{"id":"binance:spot:BTCUSDT","providerRef":{"market":"spot","symbol":"BTCUSDT"}},"period":"1","adjustment":"none","aggregation":"original","limit":1}`
+	body := `{"sourceId":"binance","instrumentId":"binance:spot:BTCUSDT","period":"1","adjustment":"none","aggregation":"original","limit":1}`
 
 	first := httptest.NewRecorder()
 	api.ServeHTTP(first, httptest.NewRequest("POST", prefix+"/bars", strings.NewReader(body)))
@@ -396,7 +396,7 @@ func TestFailureLog(t *testing.T) {
 		name, method, path, body, code, message string
 	}{
 		{"兜底路由", "GET", prefix + "/no-such-endpoint", "", "NOT_FOUND", "接口不存在或请求方法不匹配"},
-		{"参数校验", "POST", prefix + "/bars", `{"sourceId":"binance","instrument":{"id":"binance:spot:BTCUSDT","providerRef":{"market":"spot","symbol":"BTCUSDT"}},"period":"1","adjustment":"none","aggregation":"original","limit":1001}`, "INVALID_REQUEST", "limit 必须为 1–1000，beforeTimestamp 必须为正毫秒"},
+		{"参数校验", "POST", prefix + "/bars", `{"sourceId":"binance","instrumentId":"binance:spot:BTCUSDT","period":"1","adjustment":"none","aggregation":"original","limit":1001}`, "INVALID_REQUEST", "limit 必须为 1–1000，beforeTimestamp 必须为正毫秒"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			captured.Reset()

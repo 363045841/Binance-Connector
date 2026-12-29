@@ -146,7 +146,7 @@ SSE 流不设总预算：它的生命周期由连接本身决定；断线重连�
 ```
 cmd/binance-connector/   — 启动入口
 internal/network/        — 出站网络配置、代理解析与本地控制面
-internal/protocol/       — v2 契约：版本、错误码目录、信封
+internal/protocol/       — 本地错误码目录与主仓生成契约的类型别名
 internal/budget/         — 请求预算与进程级重试令牌桶
 internal/model/          — v2 契约（Bar/Trade/Level/Frame/Instrument）
 internal/binance/        — REST、WebSocket、盘口、归档、限流

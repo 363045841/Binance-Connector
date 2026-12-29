@@ -1,5 +1,5 @@
-// Package protocol 是 Connector 对外契约的唯一来源：协议版本、错误码目录、
-// 错误信封与响应信封都在这里定义；其他包只引用，不再各自维护码表或状态码。
+// Package protocol 保留 Connector 本地错误码目录与 HTTP 状态策略；
+// DTO 与协议枚举通过 contract.go 指向主仓唯一生成的协议模块，不再在 Connector 内定义字段。
 package protocol
 
 import (

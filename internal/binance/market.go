@@ -318,7 +318,6 @@ func buildCatalog(market string, symbols []exchangeEntry) ([]model.Instrument, e
 			ID: id, SourceID: model.SourceID, Symbol: s.Symbol, Name: instrumentName(s),
 			InstrumentType: instrumentType, Exchange: "BINANCE", MarketModelID: marketModelID, Currency: s.QuoteAsset,
 			TickSize: tick, LotSize: lot,
-			ProviderRef:  map[string]string{"symbol": s.Symbol, "market": market},
 			Capabilities: capabilities,
 		})
 	}

@@ -120,20 +120,10 @@ func (c *Client) fetchCatalog(ctx context.Context, market string) ([]model.Instr
 	return buildCatalog(market, raw.Symbols)
 }
 
-// cloneInstruments 复制目录切片与可变引用，调用方无法改写缓存快照。
+// cloneInstruments 复制目录切片，调用方无法改写缓存快照。
 func cloneInstruments(source []model.Instrument) []model.Instrument {
 	out := make([]model.Instrument, len(source))
 	copy(out, source)
-	for i := range out {
-		if out[i].ProviderRef == nil {
-			continue
-		}
-		ref := make(map[string]string, len(out[i].ProviderRef))
-		for key, value := range out[i].ProviderRef {
-			ref[key] = value
-		}
-		out[i].ProviderRef = ref
-	}
 	return out
 }
 

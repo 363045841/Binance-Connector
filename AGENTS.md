@@ -43,7 +43,7 @@ $env:BINANCE_LIVE_TEST='1'; go test ./internal/binance -run '^TestLive' -v
 |---|---|
 | `internal/network` | 出站网络配置唯一所有者：`network.json` 持久化、环境变量/手动代理解析、控制面 `/api/v2/connector/network` |
 | `internal/config` | 配置与校验：按市场分组的 REST/历史/WS/归档地址、权重预算与请求预算档位 |
-| `internal/protocol` | 对外契约唯一来源：协议版本、错误码目录（状态 + 可重试性）、成功/失败信封 |
+| `internal/protocol` | 本地错误码目录（状态 + 可重试性）与主仓契约模块的类型别名；DTO 定义只来自主仓 `protocol/generated/go` |
 | `internal/budget` | 请求预算与进程级重试令牌桶；全仓库唯一的定时者 |
 | `internal/model` | v2 契约：`Bar` / `Trade` / `Level` / `Frame` / `Instrument` / `Funding` / `OpenInterest`，以及市场与品种 ID 的唯一定义（`markets.go`）、合约类别到会话与品种类别的映射（`contracts.go`） |
 | `internal/binance` | REST、WebSocket、盘口同步、归档；限流耦合已剥离 |

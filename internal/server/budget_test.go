@@ -28,7 +28,7 @@ func TestRequestBudgetReturnsTimeout(t *testing.T) {
 	api := New(binance.New(s, nil), s)
 	defer api.Close()
 
-	body := `{"sourceId":"binance","instrument":{"id":"binance:spot:BTCUSDT","providerRef":{"market":"spot","symbol":"BTCUSDT"}},"period":"1","adjustment":"none","aggregation":"original","limit":10}`
+	body := `{"sourceId":"binance","instrumentId":"binance:spot:BTCUSDT","period":"1","adjustment":"none","aggregation":"original","limit":10}`
 	start := time.Now()
 	rec := httptest.NewRecorder()
 	api.ServeHTTP(rec, httptest.NewRequest("POST", prefix+"/bars", strings.NewReader(body)))
@@ -67,7 +67,7 @@ func TestCallerHeaderCanOnlyShrinkBudget(t *testing.T) {
 	api := New(binance.New(s, nil), s)
 	defer api.Close()
 
-	body := `{"sourceId":"binance","instrument":{"id":"binance:spot:BTCUSDT","providerRef":{"market":"spot","symbol":"BTCUSDT"}},"period":"1","adjustment":"none","aggregation":"original","limit":10}`
+	body := `{"sourceId":"binance","instrumentId":"binance:spot:BTCUSDT","period":"1","adjustment":"none","aggregation":"original","limit":10}`
 	req := httptest.NewRequest("POST", prefix+"/bars", strings.NewReader(body))
 	req.Header.Set("X-Request-Timeout-Ms", "20")
 	start := time.Now()
