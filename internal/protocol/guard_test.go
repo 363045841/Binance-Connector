@@ -31,7 +31,17 @@ func TestErrorCodesOnlyInProtocol(t *testing.T) {
 	root := repoRoot(t)
 	codes := Catalog()
 	_ = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() || !productionFile(path) {
+		if err != nil {
+			return nil
+		}
+		if entry.IsDir() {
+			// 跳过 .git 与 CI 注入的协议仓 checkout，只约束本仓库自身的源码。
+			if entry.Name() == ".git" || path == filepath.Join(root, "kmap-protocol") {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if !productionFile(path) {
 			return nil
 		}
 		rel, _ := filepath.Rel(root, path)
@@ -78,7 +88,17 @@ func assertOnlyIn(t *testing.T, fragment string, prefixes ...string) {
 	t.Helper()
 	root := repoRoot(t)
 	_ = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() || !productionFile(path) {
+		if err != nil {
+			return nil
+		}
+		if entry.IsDir() {
+			// 跳过 .git 与 CI 注入的协议仓 checkout，只约束本仓库自身的源码。
+			if entry.Name() == ".git" || path == filepath.Join(root, "kmap-protocol") {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if !productionFile(path) {
 			return nil
 		}
 		raw, readErr := os.ReadFile(path)
