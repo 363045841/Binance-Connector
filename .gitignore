@@ -4,3 +4,5 @@ data/
 bin/
 *.exe
 coverage.out
+go.work
+go.work.sum
